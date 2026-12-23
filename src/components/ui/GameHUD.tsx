@@ -122,6 +122,8 @@ export function GameHUD({
     x: 0,
     y: 0,
   });
+  const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const isMenuVisible = menuOpen && !uiModalOpen;
 
   const updateJoystickFromPoint = (clientX: number, clientY: number) => {
     const center = joystickCenterRef.current;
@@ -157,9 +159,21 @@ export function GameHUD({
     mobileInputRef.current.right = false;
   };
 
-  // Clear active touch inputs safely when modals open or touch controls hide
+  // Close menu with Escape key on desktop
   useEffect(() => {
-    if (!showMobileControls || uiModalOpen) {
+    if (!isMenuVisible) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Escape") {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isMenuVisible]);
+
+  // Clear active touch inputs safely when modals/menu open or touch controls hide
+  useEffect(() => {
+    if (!showMobileControls || uiModalOpen || isMenuVisible) {
       activePointersRef.current.clear();
       joystickPointerIdRef.current = null;
       lookPointerIdRef.current = null;
@@ -171,7 +185,7 @@ export function GameHUD({
       mobileInputRef.current.lookDeltaX = 0;
       mobileInputRef.current.lookDeltaY = 0;
     }
-  }, [showMobileControls, uiModalOpen, mobileInputRef]);
+  }, [showMobileControls, uiModalOpen, isMenuVisible, mobileInputRef]);
 
   const touchInteract = getTouchInteractLabel(interactTarget);
 
@@ -186,194 +200,247 @@ export function GameHUD({
       }}
       dir="rtl"
     >
-      {/* === TOP HUD SPLIT LEFT & RIGHT (Center stays completely clear) === */}
-      <div
-        dir="ltr"
-        className="flex items-start justify-between gap-3"
-      >
-        {/* === TOP-LEFT CORNER: Status Bar + Control Buttons Stack === */}
-        <div
-          dir="ltr"
-          className="pointer-events-auto flex max-w-[64%] flex-col items-start gap-1.5 sm:max-w-[58%]"
-        >
-          {/* Row 1: Compact Status Bar (Mountain, Pitcher, Kiosk, Branches, Sold) */}
-          <div
-            dir="rtl"
-            className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-2xl border-2 border-yellow-300 bg-white/92 px-2.5 py-1.5 text-[11px] font-extrabold text-slate-700 shadow-md backdrop-blur-xs sm:gap-x-2.5 sm:px-3.5 sm:py-1.5 sm:text-xs"
-          >
-            <span>
-              🍋 الجبل: {lemonPileCount}/{INITIAL_LEMON_PILE}
-            </span>
-            <span className="text-slate-300">|</span>
-            <span>
-              🫗 الوعاء: {pitcherJuiceMl}/{maxPitcherMl} مل
-            </span>
-            <span className="text-slate-300">|</span>
-            <span>⛺ كشك {kioskLevel}</span>
-            {openBranchesCount > 0 && (
-              <>
-                <span className="text-slate-300">|</span>
-                <span className="text-emerald-700">
-                  🗺️ فروع: {openBranchesCount}
-                </span>
-              </>
-            )}
-            <span className="text-slate-300">|</span>
-            <span>🥤 مباع: {cupsServed}</span>
-          </div>
-
-          {/* Row 2: Spaced Control Buttons (Sound, Fullscreen, Mobile Mode, Mic, Online Room) */}
-          <div
-            dir="ltr"
-            className="flex flex-wrap items-center justify-start gap-1.5 sm:gap-2"
-          >
-            {/* Sound Mute/Unmute */}
-            <button
-              type="button"
-              onClick={onToggleMute}
-              title={muted ? "تشغيل الصوت" : "كتم الصوت"}
-              aria-label={muted ? "تشغيل الصوت" : "كتم الصوت"}
-              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border-2 border-white/80 bg-white/92 text-sm font-black text-slate-700 shadow transition hover:bg-white active:scale-95 sm:h-10 sm:w-10"
-            >
-              {muted ? "🔈" : "🔊"}
-            </button>
-
-            {/* Fullscreen / Landscape Lock */}
-            <button
-              type="button"
-              onClick={() => void requestLandscapeFullscreen()}
-              title="ملء الشاشة بالوضع الأفقي"
-              aria-label="ملء الشاشة"
-              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border-2 border-amber-300 bg-amber-400/95 text-sm font-black text-slate-950 shadow transition hover:bg-amber-300 active:scale-95 sm:h-10 sm:w-10"
-            >
-              ⛶
-            </button>
-
-            {/* Mobile Touch Controls Toggle */}
-            <button
-              type="button"
-              onClick={onToggleMobileControls}
-              title="أزرار التحكم باللمس"
-              aria-label="أزرار التحكم باللمس"
-              className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border-2 text-sm font-black shadow transition active:scale-95 sm:h-10 sm:w-10 ${
-                showMobileControls
-                  ? "border-emerald-300 bg-emerald-500 text-white"
-                  : "border-white/80 bg-white/92 text-slate-700 hover:bg-white"
-              }`}
-            >
-              📱
-            </button>
-
-            {/* Mic Mute / Unmute Button */}
-            <button
-              type="button"
-              onClick={onToggleMicMute}
-              title={
-                voiceStatus === "denied"
-                  ? "إذن الميكروفون مرفوض — اضغط لإعادة المحاولة"
-                  : voiceStatus === "unavailable"
-                    ? "الميكروفون غير متاح"
-                    : micMuted
-                      ? "فتح الميكروفون (V)"
-                      : "كتم الميكروفون (V)"
-              }
-              aria-label={micMuted ? "فتح الميكروفون" : "كتم الميكروفون"}
-              className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border-2 text-sm font-black shadow transition active:scale-95 sm:h-10 sm:w-10 ${
-                voiceStatus === "denied" || voiceStatus === "unavailable"
-                  ? "border-amber-300 bg-amber-100 text-amber-800"
-                  : micMuted
-                    ? "border-red-300 bg-red-500 text-white"
-                    : room && voiceStatus === "active"
-                      ? "border-emerald-300 bg-emerald-500 text-white"
-                      : "border-white/80 bg-white/92 text-slate-700 hover:bg-white"
-              }`}
-            >
-              {micMuted ? "🔇" : "🎙️"}
-            </button>
-
-            {/* Online Room Button */}
-            <button
-              type="button"
-              dir="rtl"
-              onClick={onOpenRoom}
-              className="flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border-2 border-sky-300 bg-sky-600/95 px-3 text-xs font-black text-white shadow transition hover:bg-sky-500 active:scale-95 sm:h-10 sm:px-3.5 sm:text-sm"
-            >
-              <span>👥</span>
-              <span>
-                {room
-                  ? `غرفة ${room.code} (${room.players.length}/${MAX_ROOM_PLAYERS})`
-                  : "غرفة أونلاين"}
-              </span>
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  room?.mode === "firebase" ? "bg-emerald-300" : "bg-amber-300"
-                }`}
-              />
-            </button>
-          </div>
-
-          {/* Nearby Voice Peers Badges (anchored cleanly under top-left stack) */}
-          {room && nearbyVoicePeers.length > 0 && (
-            <div dir="rtl" className="flex flex-wrap items-center justify-start gap-1.5 pt-0.5">
-              {nearbyVoicePeers.map((peer) => (
-                <div
-                  key={peer.playerId}
-                  className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-black shadow-sm backdrop-blur-xs ${
-                    peer.audible && !peer.micMuted
-                      ? "border-emerald-300 bg-emerald-950/75 text-emerald-100"
-                      : "border-white/25 bg-slate-900/65 text-slate-200"
-                  }`}
-                >
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: peer.color }}
-                  />
-                  <span>{peer.name}</span>
-                  <span>
-                    {peer.micMuted
-                      ? "🔇 مكتوم"
-                      : peer.audible
-                        ? `🔊 مسموع (${Math.round(peer.gain * 100)}%)`
-                        : "بعيد"}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* === TOP-RIGHT CORNER: Balance Card + Shop Button Stack === */}
-        <div
-          dir="rtl"
-          className="pointer-events-auto flex shrink-0 flex-col items-start gap-1.5"
-        >
-          {/* Balance Card */}
-          <div className="flex items-center gap-2 rounded-2xl border-3 border-amber-400 bg-white/95 px-3.5 py-1.5 shadow-lg sm:gap-2.5 sm:px-4 sm:py-2">
-            <span className="text-xl sm:text-2xl">💰</span>
-            <div>
-              <div className="text-[10px] font-extrabold text-slate-500 sm:text-[11px]">
-                {room ? `رصيد الغرفة #${room.code}` : "الرصيد"}
-              </div>
-              <div className="text-lg font-black leading-none text-amber-600 sm:text-xl">
-                {balance} ريال
-              </div>
-            </div>
-          </div>
-
-          {/* Shop Button directly beneath Balance */}
+      {/* === MINIMAL TOP BAR: Only Menu (☰) Left & Balance Card Right === */}
+      <div dir="ltr" className="flex items-start justify-between gap-3">
+        {/* TOP-LEFT CORNER: Touch-Friendly Hamburger Menu Button (☰) */}
+        <div className="pointer-events-auto relative">
           <button
             type="button"
-            onClick={onOpenShop}
-            className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border-3 border-amber-300 bg-gradient-to-b from-red-500 to-red-600 px-4 py-1.5 text-xs font-black text-white shadow-lg transition hover:brightness-110 active:scale-95 sm:px-5 sm:py-2 sm:text-sm"
+            style={{ touchAction: "none" }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => setMenuOpen((prev) => !prev)}
+            aria-label="فتح القائمة"
+            aria-expanded={isMenuVisible}
+            title="القائمة"
+            className={`relative flex h-11 w-11 cursor-pointer items-center justify-center rounded-2xl border-3 text-xl font-black shadow-lg transition active:scale-95 sm:h-12 sm:w-12 ${
+              isMenuVisible
+                ? "border-amber-300 bg-red-500 text-white"
+                : "border-amber-300 bg-white/95 text-slate-800 hover:bg-white"
+            }`}
           >
-            <span>🛒</span>
-            <span>المتجر</span>
-            <kbd className="hidden rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
-              B
-            </kbd>
+            <span>{isMenuVisible ? "✕" : "☰"}</span>
+            {room && !isMenuVisible && (
+              <span
+                className={`absolute -right-1 -top-1 h-3 w-3 rounded-full border-2 border-white ${
+                  room.mode === "firebase" ? "bg-emerald-500" : "bg-amber-400"
+                }`}
+              />
+            )}
           </button>
         </div>
+
+        {/* TOP-RIGHT CORNER: Balance Card Only */}
+        <div
+          dir="rtl"
+          className="pointer-events-auto flex shrink-0 items-center gap-2 rounded-2xl border-3 border-amber-400 bg-white/95 px-3.5 py-1.5 shadow-lg sm:gap-2.5 sm:px-4 sm:py-2"
+        >
+          <span className="text-xl sm:text-2xl">💰</span>
+          <div>
+            <div className="text-[10px] font-extrabold text-slate-500 sm:text-[11px]">
+              {room ? `رصيد الغرفة #${room.code}` : "الرصيد"}
+            </div>
+            <div className="text-lg font-black leading-none text-amber-600 sm:text-xl">
+              {balance} ريال
+            </div>
+          </div>
+        </div>
       </div>
+
+      {/* === SLIDE-OUT / DROPDOWN MENU DRAWER (Isolated Touch & Click Outside to Close) === */}
+      {isMenuVisible && (
+        <div
+          dir="ltr"
+          style={{ touchAction: "none" }}
+          className="pointer-events-auto fixed inset-0 z-40 bg-slate-950/35 backdrop-blur-[1px]"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            setMenuOpen(false);
+          }}
+        >
+          <div
+            dir="rtl"
+            style={{
+              touchAction: "none",
+              top: "calc(4.25rem + env(safe-area-inset-top))",
+              left: "max(0.75rem, env(safe-area-inset-left))",
+            }}
+            className="fixed z-50 flex max-h-[82vh] w-72 max-w-[calc(100vw-1.5rem)] flex-col gap-3 overflow-y-auto rounded-3xl border-3 border-amber-300 bg-white/96 p-4 text-slate-900 shadow-2xl backdrop-blur-md sm:w-80"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {/* Menu Header */}
+            <div className="flex items-center justify-between border-b border-amber-200 pb-2.5">
+              <span className="text-base font-black text-slate-900">
+                🍋 قائمة كشك الليمون
+              </span>
+              <button
+                type="button"
+                onClick={() => setMenuOpen(false)}
+                aria-label="إغلاق القائمة"
+                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-slate-100 text-sm font-black text-slate-700 transition hover:bg-slate-200 active:scale-95"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Compact Status Bar inside Menu */}
+            <div className="grid grid-cols-2 gap-1.5 rounded-2xl border-2 border-yellow-200 bg-amber-50/90 p-2.5 text-xs font-extrabold text-slate-700">
+              <span>
+                🍋 الجبل: {lemonPileCount}/{INITIAL_LEMON_PILE}
+              </span>
+              <span>
+                🫗 الوعاء: {pitcherJuiceMl}/{maxPitcherMl} مل
+              </span>
+              <span>⛺ كشك {kioskLevel}</span>
+              <span>🥤 مباع: {cupsServed}</span>
+              {openBranchesCount > 0 && (
+                <span className="col-span-2 text-emerald-700">
+                  🗺️ الفروع المفتوحة: {openBranchesCount}
+                </span>
+              )}
+            </div>
+
+            {/* Primary Actions: Shop & Online Room */}
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenShop();
+                }}
+                className="flex w-full cursor-pointer items-center justify-between rounded-2xl border-2 border-amber-300 bg-gradient-to-l from-red-500 to-red-600 px-4 py-2.5 text-sm font-black text-white shadow transition hover:brightness-110 active:scale-98"
+              >
+                <span className="flex items-center gap-2">
+                  <span>🛒</span>
+                  <span>المتجر</span>
+                </span>
+                <kbd className="rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-bold">
+                  B
+                </kbd>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenRoom();
+                }}
+                className="flex w-full cursor-pointer items-center justify-between rounded-2xl border-2 border-sky-300 bg-sky-600 px-4 py-2.5 text-sm font-black text-white shadow transition hover:bg-sky-500 active:scale-98"
+              >
+                <span className="flex items-center gap-2">
+                  <span>👥</span>
+                  <span>
+                    {room
+                      ? `غرفة ${room.code} (${room.players.length}/${MAX_ROOM_PLAYERS})`
+                      : "غرفة أونلاين"}
+                  </span>
+                </span>
+                <span
+                  className={`h-2.5 w-2.5 rounded-full ${
+                    room?.mode === "firebase" ? "bg-emerald-300" : "bg-amber-300"
+                  }`}
+                />
+              </button>
+
+              {/* Proximity Voice Mic Toggle */}
+              <button
+                type="button"
+                onClick={onToggleMicMute}
+                className={`flex w-full cursor-pointer items-center justify-between rounded-2xl border-2 px-4 py-2.5 text-sm font-black shadow transition active:scale-98 ${
+                  voiceStatus === "denied" || voiceStatus === "unavailable"
+                    ? "border-amber-300 bg-amber-100 text-amber-900"
+                    : micMuted
+                      ? "border-red-300 bg-red-500 text-white"
+                      : room && voiceStatus === "active"
+                        ? "border-emerald-300 bg-emerald-500 text-white"
+                        : "border-slate-200 bg-slate-100 text-slate-800 hover:bg-slate-200"
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <span>{micMuted ? "🔇" : "🎙️"}</span>
+                  <span>
+                    {voiceStatus === "denied"
+                      ? "المايك: مرفوض (إعادة المحاولة)"
+                      : voiceStatus === "unavailable"
+                        ? "المايك: غير متاح"
+                        : micMuted
+                          ? "المايك: مكتوم"
+                          : "المايك: مفتوح"}
+                  </span>
+                </span>
+                <kbd className="rounded bg-black/15 px-1.5 py-0.5 text-[10px] font-bold">
+                  V
+                </kbd>
+              </button>
+
+              {/* Nearby Voice Peers (shown inside menu if in room & teammates nearby) */}
+              {room && nearbyVoicePeers.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {nearbyVoicePeers.map((peer) => (
+                    <div
+                      key={peer.playerId}
+                      className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-black ${
+                        peer.audible && !peer.micMuted
+                          ? "border-emerald-300 bg-emerald-100 text-emerald-900"
+                          : "border-slate-200 bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: peer.color }}
+                      />
+                      <span>{peer.name}</span>
+                      <span>
+                        {peer.micMuted
+                          ? "🔇"
+                          : peer.audible
+                            ? `🔊 ${Math.round(peer.gain * 100)}%`
+                            : "بعيد"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Utility Controls Row: Sound, Fullscreen, Mobile Mode */}
+            <div className="grid grid-cols-3 gap-2 border-t border-slate-200 pt-2.5">
+              <button
+                type="button"
+                onClick={onToggleMute}
+                className="flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 border-slate-200 bg-slate-50 py-2 text-xs font-black text-slate-700 transition hover:bg-slate-100 active:scale-95"
+              >
+                <span className="text-base">{muted ? "🔈" : "🔊"}</span>
+                <span>{muted ? "صامت" : "الصوت"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void requestLandscapeFullscreen();
+                }}
+                className="flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 border-amber-300 bg-amber-100 py-2 text-xs font-black text-amber-950 transition hover:bg-amber-200 active:scale-95"
+              >
+                <span className="text-base">⛶</span>
+                <span>ملء الشاشة</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleMobileControls}
+                className={`flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 py-2 text-xs font-black transition active:scale-95 ${
+                  showMobileControls
+                    ? "border-emerald-400 bg-emerald-500 text-white"
+                    : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                <span className="text-base">📱</span>
+                <span>{showMobileControls ? "لمس: مفعل" : "وضع الجوال"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* === CENTER CROSSHAIR === */}
       <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-center">
@@ -418,13 +485,13 @@ export function GameHUD({
       </div>
 
       {/* === MULTI-TOUCH LANDSCAPE MOBILE CONTROLS (Independent pointerId tracking) === */}
-      {showMobileControls && !uiModalOpen && (
+      {showMobileControls && !uiModalOpen && !isMenuVisible && (
         <div dir="ltr" className="pointer-events-none fixed inset-0 z-20">
-          {/* RIGHT HALF: Independent Camera Look-Drag Pad (starts below top-right stack) */}
+          {/* RIGHT HALF: Independent Camera Look-Drag Pad (starts below Balance card) */}
           <div
             style={{
               touchAction: "none",
-              top: "calc(7rem + env(safe-area-inset-top))",
+              top: "calc(4.75rem + env(safe-area-inset-top))",
             }}
             className="pointer-events-auto fixed bottom-0 right-0 z-20 w-1/2 touch-none select-none"
             onPointerDown={(e) => {
