@@ -431,6 +431,20 @@ export function GearItemMesh({
         </group>
       )}
 
+      {itemId === "vip_billboard" && (
+        <group position={[0, 0.08, 0]}>
+          <mesh position={[0, 0.02, 0]} geometry={GEAR_GEO.pressColumn} material={GEAR_MAT.darkWheel} castShadow />
+          <mesh position={[0, 0.18, 0]} geometry={GEAR_GEO.neonBar} material={GEAR_MAT.neon} castShadow />
+        </group>
+      )}
+
+      {itemId === "influencer_ads" && (
+        <group position={[0, 0.11, 0]}>
+          <mesh geometry={GEAR_GEO.promoBox} material={GEAR_MAT.purple} castShadow />
+          <mesh position={[0, 0.14, 0]} geometry={GEAR_GEO.pressGrip} material={GEAR_MAT.gold} />
+        </group>
+      )}
+
       {itemId === "table_lighting" && (
         <group position={[0, 0.08, 0]}>
           <mesh position={[0, 0.04, 0]} geometry={GEAR_GEO.pressColumn} material={GEAR_MAT.darkWheel} castShadow />

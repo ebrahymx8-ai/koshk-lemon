@@ -11,6 +11,8 @@ import {
   MAX_KIOSK_LEVEL,
   createInitialAddonStock,
   createInitialBranches,
+  createInitialRushHourState,
+  createShiftQuests,
   doAddonsMatchOrder,
   getAddonsOrderBonusPrice,
   getBranchDef,
@@ -25,10 +27,12 @@ import {
   getJuicePerLemonMl,
   getJuicerBatchSize,
   getKioskLevelDef,
+  getKioskSkinDef,
   getMaxPitcherJuiceMl,
   getPlayerMoveSpeed,
   getSeatingLevel,
   getShopItem,
+  getVipSpawnChance,
   normalizeAddonList,
 } from "@/lib/shopCatalog";
 import {
@@ -75,7 +79,12 @@ import {
   getActiveKioskSeatCount,
   type MachinePlacementPreview,
 } from "@/lib/worldLayout";
-import { playGameSound } from "@/lib/sound";
+import {
+  playGameSound,
+  readSfxMuted,
+  unlockGameAudio,
+  writeSfxMuted,
+} from "@/lib/sound";
 import type {
   LocalPlayerPose,
   RawAimHit,
@@ -98,12 +107,15 @@ import type {
   HeldItem,
   InteractTarget,
   JuiceAddonId,
+  KioskSkinId,
   MobileInputState,
   NearbyVoicePeer,
   PrepStationState,
   PurchasedGearMap,
   RoomState,
   RoundSummary,
+  RushHourState,
+  ShiftQuestState,
   ShopItemId,
   VoiceStatus,
 } from "@/types/game";
@@ -218,6 +230,17 @@ export function KoshkLemonGame() {
   const [addonStock, setAddonStock] = useState<AddonStockMap>(() =>
     createInitialAddonStock()
   );
+  const [reputation, setReputation] = useState<number>(4.2);
+  const [shiftNumber, setShiftNumber] = useState<number>(1);
+  const [shiftQuests, setShiftQuests] = useState<ShiftQuestState[]>(() =>
+    createShiftQuests(1)
+  );
+  const [rushHour, setRushHour] = useState<RushHourState>(() =>
+    createInitialRushHourState()
+  );
+  const [rushCountdownSec, setRushCountdownSec] = useState<number>(0);
+  const [ownedKioskSkins, setOwnedKioskSkins] = useState<KioskSkinId[]>(["classic"]);
+  const [activeKioskSkin, setActiveKioskSkin] = useState<KioskSkinId>("classic");
   const hydratedRef = useRef<boolean>(false);
 
   // Persisted mobile touch icon scale settings (0.75..1.5) & desktop drop keybind
@@ -289,6 +312,15 @@ export function KoshkLemonGame() {
   const servedCustomerIdsRef = useRef<Set<string>>(new Set());
   const prepRef = useRef<PrepStationState>(prep);
   const addonStockRef = useRef<AddonStockMap>(addonStock);
+  const reputationRef = useRef<number>(reputation);
+  const shiftNumberRef = useRef<number>(shiftNumber);
+  const shiftQuestsRef = useRef<ShiftQuestState[]>(shiftQuests);
+  const rushHourRef = useRef<RushHourState>(rushHour);
+  const timeOfDayRef = useRef<DayPhase>(timeOfDay);
+  const mutedRef = useRef<boolean>(muted);
+  const nextRushAtRef = useRef<number>(0);
+  const prevRushPhaseRef = useRef<RushHourState["phase"]>("idle");
+  const seenVipIdsRef = useRef<Set<string>>(new Set());
   // Live chair occupancy map (`seatId -> occupiedByCustomerId | null`), mutated via ref (zero useFrame setState)
   const seatOccupancyRef = useRef<Record<string, string | null>>(
     Object.fromEntries(SEATING_SLOTS.map((s) => [s.seatId, null]))
@@ -346,6 +378,7 @@ export function KoshkLemonGame() {
       setMoveIconScale(touchScales.moveIconScale);
       setPickIconScale(touchScales.pickIconScale);
       setDropKeyCode(readDropKeyCode());
+      setMuted(readSfxMuted());
       const saved = readLocalSave();
       if (saved) {
         setBalance(saved.balance);
@@ -362,6 +395,21 @@ export function KoshkLemonGame() {
         }
         if (saved.addonStock) {
           setAddonStock(saved.addonStock);
+        }
+        if (typeof saved.reputation === "number") {
+          setReputation(saved.reputation);
+        }
+        if (typeof saved.shiftNumber === "number" && saved.shiftNumber >= 1) {
+          setShiftNumber(saved.shiftNumber);
+        }
+        if (Array.isArray(saved.shiftQuests) && saved.shiftQuests.length > 0) {
+          setShiftQuests(saved.shiftQuests);
+        }
+        if (Array.isArray(saved.ownedKioskSkins) && saved.ownedKioskSkins.length > 0) {
+          setOwnedKioskSkins(saved.ownedKioskSkins);
+        }
+        if (saved.activeKioskSkin) {
+          setActiveKioskSkin(saved.activeKioskSkin);
         }
         setBranches(saved.branches);
         roundStartedAtRef.current = saved.roundStartedAt ?? Date.now();
@@ -396,6 +444,11 @@ export function KoshkLemonGame() {
       seatingLevel: getSeatingLevel(ownedUpgrades),
       addonStock,
       timeOfDay,
+      reputation,
+      shiftNumber,
+      shiftQuests,
+      ownedKioskSkins,
+      activeKioskSkin,
       roundStartedAt: roundStartedAtRef.current || Date.now(),
       lastRoundSummary: roundSummary,
     });
@@ -410,8 +463,26 @@ export function KoshkLemonGame() {
     branches,
     addonStock,
     timeOfDay,
+    reputation,
+    shiftNumber,
+    shiftQuests,
+    ownedKioskSkins,
+    activeKioskSkin,
     roundSummary,
   ]);
+
+  // Unlock procedural Web Audio SFX on first user interaction (mobile/desktop browsers)
+  useEffect(() => {
+    const onGesture = () => {
+      unlockGameAudio();
+    };
+    window.addEventListener("pointerdown", onGesture, { once: true, passive: true });
+    window.addEventListener("keydown", onGesture, { once: true, passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", onGesture);
+      window.removeEventListener("keydown", onGesture);
+    };
+  }, []);
 
   // Enable mobile touch controls automatically when a touch pointer is detected
   useEffect(() => {
@@ -433,6 +504,30 @@ export function KoshkLemonGame() {
   useEffect(() => {
     addonStockRef.current = addonStock;
   }, [addonStock]);
+
+  useEffect(() => {
+    reputationRef.current = reputation;
+  }, [reputation]);
+
+  useEffect(() => {
+    shiftNumberRef.current = shiftNumber;
+  }, [shiftNumber]);
+
+  useEffect(() => {
+    shiftQuestsRef.current = shiftQuests;
+  }, [shiftQuests]);
+
+  useEffect(() => {
+    rushHourRef.current = rushHour;
+  }, [rushHour]);
+
+  useEffect(() => {
+    timeOfDayRef.current = timeOfDay;
+  }, [timeOfDay]);
+
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
 
   const pushToast = useCallback(
     (text: string, tone: FloatingToast["tone"] = "info") => {
@@ -526,6 +621,12 @@ export function KoshkLemonGame() {
       setActiveBranchId(updated.activeBranchId);
       setTimeOfDay(updated.timeOfDay);
       setAddonStock(updated.addonStock);
+      setReputation(updated.reputation);
+      setShiftNumber(updated.shiftNumber);
+      setShiftQuests(updated.shiftQuests);
+      setRushHour(updated.rushHour);
+      setOwnedKioskSkins(updated.ownedKioskSkins);
+      setActiveKioskSkin(updated.activeKioskSkin);
       setBranches(updated.branches);
     },
     [getPlayerId, forceExitRoom, pushToast]
@@ -975,6 +1076,12 @@ export function KoshkLemonGame() {
           | "unlockedBranches"
           | "timeOfDay"
           | "addonStock"
+          | "reputation"
+          | "shiftNumber"
+          | "shiftQuests"
+          | "rushHour"
+          | "ownedKioskSkins"
+          | "activeKioskSkin"
           | "branches"
         >
       >
@@ -1046,13 +1153,25 @@ export function KoshkLemonGame() {
     () => getCupSellPrice(ownedUpgrades, kioskLevel, activeBranchId, branches),
     [ownedUpgrades, kioskLevel, activeBranchId, branches]
   );
+  const effectiveCupSellPrice = useMemo(
+    () =>
+      Math.round(
+        cupSellPrice * (rushHour.phase === "active" ? rushHour.priceMultiplier : 1)
+      ),
+    [cupSellPrice, rushHour.phase, rushHour.priceMultiplier]
+  );
   const patienceBonusSec = useMemo(
     () => getCustomerPatienceBonusSec(ownedUpgrades, kioskLevel),
     [ownedUpgrades, kioskLevel]
   );
   const customerSpawnMs = useMemo(
-    () => getCustomerSpawnIntervalMs(ownedUpgrades, activeBranchId),
-    [ownedUpgrades, activeBranchId]
+    () =>
+      getCustomerSpawnIntervalMs(
+        ownedUpgrades,
+        activeBranchId,
+        rushHour.phase === "active"
+      ),
+    [ownedUpgrades, activeBranchId, rushHour.phase]
   );
   const maxQueueSize = useMemo(
     () => getBranchMaxQueueSize(activeBranchId),
@@ -1141,15 +1260,25 @@ export function KoshkLemonGame() {
         if (freeSlot === undefined) return prev;
 
         const seq = customerSeqRef.current++;
+        const hasActiveVip = waitingCustomers.some((c) => c.isVip);
+        const vipChance = getVipSpawnChance(
+          ownedUpgrades,
+          reputationRef.current,
+          activeBranchId
+        );
+        const spawnVip = !hasActiveVip && Math.random() < vipChance;
         const template = CUSTOMER_PALETTE[seq % CUSTOMER_PALETTE.length];
-        const patienceSec = 36 + (seq % 8) + patienceBonusSec;
-        const requestedAddons = generateRequestedAddons(seq, addonStockRef.current);
+        const patienceSec = (spawnVip ? 46 : 36 + (seq % 8)) + patienceBonusSec;
+        const requestedAddons: JuiceAddonId[] = spawnVip
+          ? ["ice", "mint", "extra_sugar", "lemon_slice"]
+          : generateRequestedAddons(seq, addonStockRef.current);
         return [
           ...prev,
           {
             id: `cust-${seq}`,
-            name: template.name,
-            shirtColor: template.color,
+            name: spawnVip ? "👑 مفتّش البلدية" : template.name,
+            shirtColor: spawnVip ? "#1e293b" : template.color,
+            isVip: spawnVip,
             slotIndex: freeSlot,
             seatId: null,
             seatIndex: null,
@@ -1165,7 +1294,29 @@ export function KoshkLemonGame() {
       });
     }, customerSpawnMs);
     return () => window.clearInterval(interval);
-  }, [customerSpawnMs, maxQueueSize, patienceBonusSec, roundEnded]);
+  }, [
+    customerSpawnMs,
+    maxQueueSize,
+    patienceBonusSec,
+    roundEnded,
+    ownedUpgrades,
+    activeBranchId,
+  ]);
+
+  // Announce newly arrived VIP Municipal Inspector with golden SFX + toast
+  useEffect(() => {
+    if (roundEnded) return;
+    for (const c of customers) {
+      if (c.isVip && c.status === "waiting" && !seenVipIdsRef.current.has(c.id)) {
+        seenVipIdsRef.current.add(c.id);
+        playGameSound("vip_arrive", mutedRef.current);
+        pushToast(
+          "👑 وصل مفتّش البلدية (VIP)! يطلب جميع الإضافات (+40% بقشيش وتقييم)",
+          "gold"
+        );
+      }
+    }
+  }, [customers, roundEnded, pushToast]);
 
   // Customer patience countdown (100 -> 0): faster drain when out of juice, slower when seated on paid seating
   useEffect(() => {
@@ -1198,7 +1349,7 @@ export function KoshkLemonGame() {
     return () => window.clearInterval(timer);
   }, [shopOpen, workshopOpen, roomModalOpen, portraitBlocked, roundEnded, seatingLevel]);
 
-  // Handle angry customer side effects (annoyed sound, toast, and despawn after storm-off)
+  // Handle angry customer side effects (annoyed sound, toast, reputation penalty, clean-streak reset, and despawn)
   const handledAngryIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (roundEnded) return;
@@ -1206,38 +1357,151 @@ export function KoshkLemonGame() {
       if (c.status === "leaving_angry" && !handledAngryIdsRef.current.has(c.id)) {
         handledAngryIdsRef.current.add(c.id);
         playGameSound("angry", muted);
-        pushToast("😠 غادر الزبون غاضباً!", "warn");
+        const repPenalty = c.isVip ? 0.5 : 0.1;
+        const nextRep =
+          Math.round(Math.max(1, reputationRef.current - repPenalty) * 100) / 100;
+        reputationRef.current = nextRep;
+        const nextQuests = shiftQuestsRef.current.map((q) =>
+          q.kind === "clean_sales" && !q.completed ? { ...q, progress: 0 } : q
+        );
+        shiftQuestsRef.current = nextQuests;
+        window.setTimeout(() => {
+          setReputation(nextRep);
+          setShiftQuests(nextQuests);
+          syncIfInRoom({ reputation: nextRep, shiftQuests: nextQuests });
+        }, 0);
+        pushToast(
+          c.isVip
+            ? `👑😠 غادر مفتّش البلدية غاضباً! (-${repPenalty} تقييم)`
+            : "😠 غادر الزبون غاضباً!",
+          "warn"
+        );
         window.setTimeout(() => {
           setCustomers((curr) => curr.filter((x) => x.id !== c.id));
           handledAngryIdsRef.current.delete(c.id);
         }, 2200);
       }
     }
-  }, [customers, muted, pushToast, roundEnded]);
+  }, [customers, muted, pushToast, roundEnded, syncIfInRoom]);
 
-  // Day -> Sunset -> Night atmospheric cycle (driven by Solo or Room Host and synced across Firestore room)
+  // Day -> Sunset -> Night atmospheric cycle + Shift Quest rotation (driven by Solo or Room Host and synced across Firestore)
   const isHostOrSolo = !room || room.hostId === localPlayerId;
 
   useEffect(() => {
     if (roundEnded || !isHostOrSolo) return;
     const order: DayPhase[] = ["day", "sunset", "night"];
     const timer = window.setInterval(() => {
-      setTimeOfDay((prev) => {
-        const next = order[(order.indexOf(prev) + 1) % order.length];
+      const prev = timeOfDayRef.current;
+      const next = order[(order.indexOf(prev) + 1) % order.length];
+      timeOfDayRef.current = next;
+      setTimeOfDay(next);
+
+      if (next === "day") {
+        const nextShift = shiftNumberRef.current + 1;
+        const freshQuests = createShiftQuests(nextShift);
+        shiftNumberRef.current = nextShift;
+        shiftQuestsRef.current = freshQuests;
+        setShiftNumber(nextShift);
+        setShiftQuests(freshQuests);
+        syncIfInRoom({
+          timeOfDay: next,
+          shiftNumber: nextShift,
+          shiftQuests: freshQuests,
+        });
+        pushToast(`☀️ أشرق النهار — بدأت الوردية #${nextShift} بمهمات جديدة!`, "gold");
+      } else {
         syncIfInRoom({ timeOfDay: next });
         pushToast(
           next === "sunset"
             ? "🌇 حلّ وقت العصر — إضاءة دافئة وظلال طويلة"
-            : next === "night"
-              ? "🌙 حلّ الليل — سماء هادئة وإضاءة مسائية"
-              : "☀️ أشرق النهار من جديد!",
+            : "🌙 حلّ الليل — سماء هادئة وإضاءة مسائية",
           "info"
         );
-        return next;
-      });
+      }
     }, 55000);
     return () => window.clearInterval(timer);
   }, [isHostOrSolo, roundEnded, syncIfInRoom, pushToast]);
+
+  // Rush Hour Scheduler (Solo or Host drives warning -> active -> idle, synced to Firestore room)
+  useEffect(() => {
+    if (roundEnded || !isHostOrSolo) return;
+    if (nextRushAtRef.current === 0) {
+      nextRushAtRef.current = Date.now() + 65_000;
+    }
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const curr = rushHourRef.current;
+      if (curr.phase === "idle") {
+        if (now >= nextRushAtRef.current) {
+          const mult = timeOfDayRef.current === "day" ? 1.5 : 2;
+          const next: RushHourState = {
+            phase: "warning",
+            priceMultiplier: mult,
+            endsAt: now + 10_000,
+          };
+          rushHourRef.current = next;
+          setRushHour(next);
+          syncIfInRoom({ rushHour: next });
+        }
+      } else if (curr.phase === "warning") {
+        if (now >= curr.endsAt) {
+          const next: RushHourState = {
+            phase: "active",
+            priceMultiplier: curr.priceMultiplier,
+            endsAt: now + 30_000,
+          };
+          rushHourRef.current = next;
+          setRushHour(next);
+          syncIfInRoom({ rushHour: next });
+        }
+      } else if (curr.phase === "active") {
+        if (now >= curr.endsAt) {
+          const next = createInitialRushHourState();
+          rushHourRef.current = next;
+          nextRushAtRef.current = now + 65_000;
+          setRushHour(next);
+          syncIfInRoom({ rushHour: next });
+        }
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isHostOrSolo, roundEnded, syncIfInRoom]);
+
+  // Rush Hour phase SFX & toast transitions (fires for host, solo, and remote synced clients alike)
+  useEffect(() => {
+    const prev = prevRushPhaseRef.current;
+    prevRushPhaseRef.current = rushHour.phase;
+    if (prev === rushHour.phase || roundEnded) return;
+    if (rushHour.phase === "warning") {
+      playGameSound("rush_warn", mutedRef.current);
+      pushToast(
+        `⚡ تنبيه: ساعة الذروة تبدأ خلال 10 ثوانٍ! (السعر ×${rushHour.priceMultiplier})`,
+        "gold"
+      );
+    } else if (rushHour.phase === "active") {
+      playGameSound("rush_start", mutedRef.current);
+      pushToast(
+        `🔥 بدأت ساعة الذروة لمدة 30 ثانية! السعر ×${rushHour.priceMultiplier}`,
+        "gold"
+      );
+    } else if (prev === "active" && rushHour.phase === "idle") {
+      pushToast("✨ انتهت ساعة الذروة — عمل رائع!", "info");
+    }
+  }, [rushHour.phase, rushHour.priceMultiplier, roundEnded, pushToast]);
+
+  // Live countdown ticker while Rush Hour warning/active is running
+  useEffect(() => {
+    if (rushHour.phase === "idle") return;
+    const tick = () => {
+      setRushCountdownSec(Math.max(0, Math.ceil((rushHour.endsAt - Date.now()) / 1000)));
+    };
+    const initTimer = window.setTimeout(tick, 0);
+    const interval = window.setInterval(tick, 500);
+    return () => {
+      window.clearTimeout(initTimer);
+      window.clearInterval(interval);
+    };
+  }, [rushHour.phase, rushHour.endsAt]);
 
   // Rotate held machine before free placement (+45 deg step)
   const handleRotatePlacement = useCallback(() => {
@@ -1275,7 +1539,13 @@ export function KoshkLemonGame() {
 
       const nextAddons = normalizeAddonList([...currentAddons, addonId]);
       setHeldItem({ ...heldItem, addons: nextAddons });
-      playGameSound("pick", muted);
+      const addonSfx =
+        addonId === "ice"
+          ? "addon_ice"
+          : addonId === "mint"
+            ? "addon_mint"
+            : "addon_other";
+      playGameSound(addonSfx, muted);
       pushToast(`تمت إضافة ${def.icon} ${def.name} إلى الكوب!`, "lemon");
     },
     [
@@ -1515,7 +1785,7 @@ export function KoshkLemonGame() {
           return {
             station: "cups_station",
             label: "صب عصير الليمون في كوب جاهز",
-            sublabel: `متبقي بالوعاء ${prep.pitcherJuiceMl} مل • قيمة البيع ${cupSellPrice} ريال`,
+            sublabel: `متبقي بالوعاء ${prep.pitcherJuiceMl} مل • قيمة البيع ${effectiveCupSellPrice} ريال`,
             canInteract: true,
           };
         }
@@ -1578,10 +1848,12 @@ export function KoshkLemonGame() {
           return {
             station: "customer",
             customerId: aimHit.customerId,
-            label: `تسليم كوب العصير إلى ${custName} (+${cupSellPrice} ريال)`,
+            label: `تسليم كوب العصير إلى ${custName} (+${effectiveCupSellPrice} ريال)`,
             sublabel: isImpatient
               ? "⚠️ الزبون على وشك المغادرة غاضباً — أسرع!"
-              : "طلب زبون: كوب عصير ليمون طازج 🍋🥤",
+              : cust.isVip
+                ? "👑 مفتّش البلدية (VIP): يطلب جميع الإضافات (+40% بقشيش)"
+                : "طلب زبون: كوب عصير ليمون طازج 🍋🥤",
             canInteract: true,
           };
         }
@@ -1659,7 +1931,7 @@ export function KoshkLemonGame() {
     chopsRequired,
     maxPitcherMl,
     juicePerLemonMl,
-    cupSellPrice,
+    effectiveCupSellPrice,
     addonStock,
     customers,
     balance,
@@ -1882,10 +2154,17 @@ export function KoshkLemonGame() {
           setCustomers((prev) =>
             prev.map((c) =>
               c.id === servedId
-                ? { ...c, patience: Math.max(1, c.patience - 6) }
+                ? { ...c, patience: Math.max(1, c.patience - (c.isVip ? 12 : 6)) }
                 : c
             )
           );
+          if (targetCustomer.isVip) {
+            const penalized =
+              Math.round(Math.max(1, reputationRef.current - 0.25) * 100) / 100;
+            reputationRef.current = penalized;
+            setReputation(penalized);
+            syncIfInRoom({ reputation: penalized });
+          }
           if (validation.missing.length > 0) {
             const missingLabels = validation.missing
               .map((id) => {
@@ -1893,7 +2172,12 @@ export function KoshkLemonGame() {
                 return `${d.icon} ${d.name}`;
               })
               .join(" + ");
-            pushToast(`❌ الطلب ناقص! الزبون يطلب: ${missingLabels}`, "warn");
+            pushToast(
+              targetCustomer.isVip
+                ? `👑❌ طلب المفتّش ناقص (-0.25 تقييم)! يطلب: ${missingLabels}`
+                : `❌ الطلب ناقص! الزبون يطلب: ${missingLabels}`,
+              "warn"
+            );
           } else {
             const extraLabels = validation.extra
               .map((id) => {
@@ -1930,7 +2214,41 @@ export function KoshkLemonGame() {
         setAddonStock(nextStock);
 
         const addonsBonus = getAddonsOrderBonusPrice(usedAddons, activeBranchId);
-        const finalPrice = cupSellPrice + addonsBonus;
+        const baseSaleTotal = effectiveCupSellPrice + addonsBonus;
+        const vipTipRate = ownedUpgrades.includes("influencer_ads") ? 0.55 : 0.4;
+        const vipTip = targetCustomer.isVip ? Math.round(baseSaleTotal * vipTipRate) : 0;
+        const finalPrice = baseSaleTotal + vipTip;
+
+        // Reputation & Shift Quests progression (idempotent one-time rewards)
+        const repDelta = targetCustomer.isVip ? 0.3 : 0.05;
+        const nextReputation =
+          Math.round(Math.min(5, reputationRef.current + repDelta) * 100) / 100;
+        reputationRef.current = nextReputation;
+        setReputation(nextReputation);
+
+        const newlyCompletedQuests: ShiftQuestState[] = [];
+        const nextQuests: ShiftQuestState[] = shiftQuestsRef.current.map((q) => {
+          if (q.completed && q.rewardClaimed) return q;
+          let inc = 0;
+          if (q.kind === "clean_sales") inc = 1;
+          else if (q.kind === "addon_sales" && usedAddons.length > 0) inc = 1;
+          else if (q.kind === "vip_serve" && targetCustomer.isVip) inc = 1;
+          if (inc === 0) return q;
+          const nextProg = Math.min(q.target, q.progress + inc);
+          const doneNow = nextProg >= q.target;
+          const updatedQ: ShiftQuestState = {
+            ...q,
+            progress: nextProg,
+            completed: doneNow || q.completed,
+            rewardClaimed: doneNow ? true : q.rewardClaimed,
+          };
+          if (doneNow && !q.rewardClaimed) {
+            newlyCompletedQuests.push(updatedQ);
+          }
+          return updatedQ;
+        });
+        shiftQuestsRef.current = nextQuests;
+        setShiftQuests(nextQuests);
 
         servedCustomerIdsRef.current.add(servedId);
         const txId = `sale-${servedId}-${getPlayerId()}`;
@@ -1973,15 +2291,33 @@ export function KoshkLemonGame() {
           balanceDelta: finalPrice,
           cupsServedDelta: 1,
           addonStock: nextStock,
+          shiftQuests: nextQuests,
+          reputation: nextReputation,
         });
 
         playGameSound("coin", muted);
         pushToast(
-          reservedSeatId
-            ? `💰 طلب مطابق (+${finalPrice} ريال) — جلس ${targetCustomer.name} ليشرب العصير!`
-            : `💰 طلب مطابق تماماً! +${finalPrice} ريال`,
+          targetCustomer.isVip
+            ? `👑💰 مفتّش البلدية راضٍ! +${finalPrice} ريال (بقشيش +${vipTip}) و+0.3 تقييم`
+            : reservedSeatId
+              ? `💰 طلب مطابق (+${finalPrice} ريال) — جلس ${targetCustomer.name} ليشرب العصير!`
+              : `💰 طلب مطابق تماماً! +${finalPrice} ريال`,
           "gold"
         );
+
+        // Pay each newly completed Shift Quest reward ONCE via idempotent transactionId
+        for (const completedQ of newlyCompletedQuests) {
+          commitEconomyTransaction({
+            transactionId: `quest-${completedQ.id}`,
+            balanceDelta: completedQ.reward,
+            shiftQuests: nextQuests,
+          });
+          playGameSound("quest_done", muted);
+          pushToast(
+            `📋🏆 اكتملت المهمة: ${completedQ.title} (+${completedQ.reward} ريال)`,
+            "gold"
+          );
+        }
         break;
       }
 
@@ -2062,9 +2398,10 @@ export function KoshkLemonGame() {
     juicePerLemonMl,
     maxPitcherMl,
     customers,
+    ownedUpgrades,
     activeBranchId,
     seatingLevel,
-    cupSellPrice,
+    effectiveCupSellPrice,
     handleToggleCupAddon,
     syncIfInRoom,
     commitEconomyTransaction,
@@ -2171,6 +2508,52 @@ export function KoshkLemonGame() {
     playGameSound("buy", muted);
     pushToast(`⛺ تمت ترقية الكشك إلى المستوى ${nextLevel}!`, "gold");
   }, [kioskLevel, balance, muted, pushToast, commitEconomyTransaction]);
+
+  // Buy & equip Kiosk Skin (one-time deduction via idempotent economy transaction)
+  const handleBuyKioskSkin = useCallback(
+    (skinId: KioskSkinId) => {
+      const def = getKioskSkinDef(skinId);
+      if (ownedKioskSkins.includes(skinId) || def.price === 0) {
+        setActiveKioskSkin(skinId);
+        syncIfInRoom({ activeKioskSkin: skinId });
+        return;
+      }
+      if (balance < def.price) {
+        playGameSound("error", muted);
+        pushToast(`ينقصك ${def.price - balance} ريال لشراء ثيم ${def.name}`, "warn");
+        return;
+      }
+      const nextOwned = Array.from(new Set<KioskSkinId>([...ownedKioskSkins, skinId]));
+      setOwnedKioskSkins(nextOwned);
+      setActiveKioskSkin(skinId);
+      commitEconomyTransaction({
+        transactionId: `skin-${skinId}-${Date.now()}`,
+        balanceDelta: -def.price,
+        ownedKioskSkins: nextOwned,
+        activeKioskSkin: skinId,
+      });
+      playGameSound("buy", muted);
+      pushToast(`🎨 تم شراء وتطبيق ثيم ${def.name}!`, "gold");
+    },
+    [ownedKioskSkins, balance, muted, pushToast, commitEconomyTransaction, syncIfInRoom]
+  );
+
+  // Switch between already-owned Kiosk Skins in 1 click (synced to Firestore room)
+  const handleSelectKioskSkin = useCallback(
+    (skinId: KioskSkinId) => {
+      const def = getKioskSkinDef(skinId);
+      if (!ownedKioskSkins.includes(skinId) && def.price > 0) {
+        playGameSound("error", muted);
+        pushToast(`🔒 اشترِ ثيم ${def.name} أولاً (${def.price} ريال)`, "warn");
+        return;
+      }
+      setActiveKioskSkin(skinId);
+      syncIfInRoom({ activeKioskSkin: skinId });
+      playGameSound("pick", muted);
+      pushToast(`🎨 تم تطبيق ثيم ${def.name}`, "gold");
+    },
+    [ownedKioskSkins, muted, pushToast, syncIfInRoom]
+  );
 
   // Select active Saudi regional branch (only unlocked branches can be activated; synced to Firestore without scene reload)
   const handleSelectBranch = useCallback(
@@ -2299,6 +2682,8 @@ export function KoshkLemonGame() {
     }
     const freshBranches = createInitialBranches();
     const freshStock = createInitialAddonStock();
+    const freshQuests = createShiftQuests(1);
+    const freshRush = createInitialRushHourState();
     setBalance(0);
     setCupsServed(0);
     setLemonPileCount(INITIAL_LEMON_PILE);
@@ -2308,6 +2693,19 @@ export function KoshkLemonGame() {
     addonStockRef.current = freshStock;
     setKioskLevel(1);
     setTimeOfDay("day");
+    timeOfDayRef.current = "day";
+    setReputation(4.2);
+    reputationRef.current = 4.2;
+    setShiftNumber(1);
+    shiftNumberRef.current = 1;
+    setShiftQuests(freshQuests);
+    shiftQuestsRef.current = freshQuests;
+    setRushHour(freshRush);
+    rushHourRef.current = freshRush;
+    setRushCountdownSec(0);
+    nextRushAtRef.current = Date.now() + 65_000;
+    setOwnedKioskSkins(["classic"]);
+    setActiveKioskSkin("classic");
     setActiveBranchId(DEFAULT_ACTIVE_BRANCH_ID);
     setBranches(freshBranches);
     setHeldItem({ type: "none", count: 0 });
@@ -2333,6 +2731,12 @@ export function KoshkLemonGame() {
       kioskLevel: 1,
       timeOfDay: "day",
       addonStock: freshStock,
+      reputation: 4.2,
+      shiftNumber: 1,
+      shiftQuests: freshQuests,
+      rushHour: freshRush,
+      ownedKioskSkins: ["classic"],
+      activeKioskSkin: "classic",
       activeBranchId: DEFAULT_ACTIVE_BRANCH_ID,
       unlockedBranches: getUnlockedBranchIds(freshBranches),
       branches: freshBranches,
@@ -2354,6 +2758,12 @@ export function KoshkLemonGame() {
       activeBranchId,
       timeOfDay,
       addonStock,
+      reputation,
+      shiftNumber,
+      shiftQuests,
+      rushHour,
+      ownedKioskSkins,
+      activeKioskSkin,
       branches,
     });
     if (!res.ok || !res.room) {
@@ -2392,6 +2802,12 @@ export function KoshkLemonGame() {
     activeBranchId,
     timeOfDay,
     addonStock,
+    reputation,
+    shiftNumber,
+    shiftQuests,
+    rushHour,
+    ownedKioskSkins,
+    activeKioskSkin,
     branches,
     pushToast,
   ]);
@@ -2436,6 +2852,12 @@ export function KoshkLemonGame() {
       setActiveBranchId(liveRoom.activeBranchId);
       setTimeOfDay(liveRoom.timeOfDay);
       setAddonStock(liveRoom.addonStock);
+      setReputation(liveRoom.reputation);
+      setShiftNumber(liveRoom.shiftNumber);
+      setShiftQuests(liveRoom.shiftQuests);
+      setRushHour(liveRoom.rushHour);
+      setOwnedKioskSkins(liveRoom.ownedKioskSkins);
+      setActiveKioskSkin(liveRoom.activeKioskSkin);
       setBranches(liveRoom.branches);
       pushToast(`👥 انضممت إلى الغرفة #${liveRoom.code}`, "info");
       return null;
@@ -2541,6 +2963,20 @@ export function KoshkLemonGame() {
     return customers.find((c) => c.id === aimHit.customerId) ?? null;
   }, [aimHit, customers]);
 
+  const handleSeatSound = useCallback((kind: "seat_sit" | "seat_stand") => {
+    playGameSound(kind, mutedRef.current);
+  }, []);
+
+  const handleToggleSfxMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      writeSfxMuted(next);
+      return next;
+    });
+  }, []);
+
+  const displayRushCountdown = rushHour.phase === "idle" ? 0 : rushCountdownSec;
+
   const uiModalOpen =
     shopOpen || workshopOpen || roomModalOpen || endModalOpen || portraitBlocked;
 
@@ -2553,6 +2989,7 @@ export function KoshkLemonGame() {
         prep={prep}
         maxPitcherMl={maxPitcherMl}
         kioskLevel={kioskLevel}
+        activeKioskSkin={activeKioskSkin}
         ownedUpgrades={ownedUpgrades}
         purchasedGear={purchasedGear}
         equippedGearId={equippedGearId}
@@ -2590,6 +3027,7 @@ export function KoshkLemonGame() {
         onRotatePlacement={handleRotatePlacement}
         onCustomerArrived={handleCustomerArrived}
         onCustomerFinished={handleCustomerFinished}
+        onSeatSound={handleSeatSound}
       />
 
       <GameHUD
@@ -2602,9 +3040,14 @@ export function KoshkLemonGame() {
         activeBranchId={activeBranchId}
         branches={branches}
         timeOfDay={timeOfDay}
+        reputation={reputation}
+        shiftNumber={shiftNumber}
+        shiftQuests={shiftQuests}
+        rushHour={rushHour}
+        rushCountdownSec={displayRushCountdown}
         activeCustomersCount={customers.filter((c) => c.status === "waiting").length}
         maxActiveCustomers={maxQueueSize}
-        cupSellPrice={cupSellPrice}
+        cupSellPrice={effectiveCupSellPrice}
         openBranchesCount={openBranchesCount}
         heldItem={heldItem}
         addonStock={addonStock}
@@ -2654,7 +3097,7 @@ export function KoshkLemonGame() {
           setRoomModalOpen(true);
         }}
         onOpenRoundEnd={() => setEndModalOpen(true)}
-        onToggleMute={() => setMuted((m) => !m)}
+        onToggleMute={handleToggleSfxMute}
         onToggleMicMute={handleToggleMicMute}
         onResumeVoiceAudio={() => {
           void handleResumeVoiceAudio();
@@ -2668,9 +3111,11 @@ export function KoshkLemonGame() {
       <ShopModal
         open={shopOpen}
         balance={balance}
-        cupSellPrice={cupSellPrice}
+        cupSellPrice={effectiveCupSellPrice}
         ownedUpgrades={ownedUpgrades}
         kioskLevel={kioskLevel}
+        ownedKioskSkins={ownedKioskSkins}
+        activeKioskSkin={activeKioskSkin}
         activeBranchId={activeBranchId}
         branches={branches}
         addonStock={addonStock}
@@ -2679,6 +3124,8 @@ export function KoshkLemonGame() {
         onBuyItem={handleBuyItem}
         onRefillAddon={handleRefillAddon}
         onUpgradeKiosk={handleUpgradeKiosk}
+        onBuyKioskSkin={handleBuyKioskSkin}
+        onSelectKioskSkin={handleSelectKioskSkin}
         onUnlockBranch={handleUnlockBranch}
         onUpgradeBranch={handleUpgradeBranch}
         onResetSave={handleResetSave}

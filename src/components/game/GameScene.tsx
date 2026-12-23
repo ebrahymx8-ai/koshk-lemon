@@ -27,6 +27,7 @@ import type {
   DayPhase,
   DroppedItem,
   HeldItem,
+  KioskSkinId,
   MobileInputState,
   NearbyVoicePeer,
   PrepStationState,
@@ -42,6 +43,7 @@ interface GameSceneProps {
   prep: PrepStationState;
   maxPitcherMl: number;
   kioskLevel: number;
+  activeKioskSkin: KioskSkinId;
   ownedUpgrades: ShopItemId[];
   purchasedGear: PurchasedGearMap;
   equippedGearId: ShopItemId | null;
@@ -80,6 +82,7 @@ interface GameSceneProps {
   onRotatePlacement: () => void;
   onCustomerArrived: (customerId: string) => void;
   onCustomerFinished: (customerId: string) => void;
+  onSeatSound: (kind: "seat_sit" | "seat_stand") => void;
 }
 
 export function GameScene({
@@ -89,6 +92,7 @@ export function GameScene({
   prep,
   maxPitcherMl,
   kioskLevel,
+  activeKioskSkin,
   ownedUpgrades,
   purchasedGear,
   equippedGearId,
@@ -127,6 +131,7 @@ export function GameScene({
   onRotatePlacement,
   onCustomerArrived,
   onCustomerFinished,
+  onSeatSound,
 }: GameSceneProps) {
   return (
     <div id="koshk-canvas-lock-trigger" className="h-full w-full select-none">
@@ -149,6 +154,8 @@ export function GameScene({
           prep={prep}
           maxPitcherMl={maxPitcherMl}
           kioskLevel={kioskLevel}
+          activeKioskSkin={activeKioskSkin}
+          timeOfDay={timeOfDay}
           ownedUpgrades={ownedUpgrades}
           highlightedStation={aimHit?.station ?? null}
           chopAnimNonce={chopAnimNonce}
@@ -205,6 +212,7 @@ export function GameScene({
           seatOccupancyRef={seatOccupancyRef}
           onCustomerArrived={onCustomerArrived}
           onCustomerFinished={onCustomerFinished}
+          onSeatSound={onSeatSound}
         />
 
         {/* Remote Room Players (interpolated smoothly from throttled presence) */}

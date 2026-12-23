@@ -7,9 +7,29 @@ import {
   CUP_JUICE_COST_ML,
   INITIAL_LEMON_PILE,
   getActiveJuicerTier,
+  getKioskSkinDef,
 } from "@/lib/shopCatalog";
 import { STATION_POSITIONS } from "@/lib/worldLayout";
-import type { PrepStationState, ShopItemId, StationId } from "@/types/game";
+import type {
+  DayPhase,
+  KioskSkinId,
+  PrepStationState,
+  ShopItemId,
+  StationId,
+} from "@/types/game";
+
+const kioskMatCache = new Map<string, THREE.MeshStandardMaterial>();
+function getCachedKioskMaterial(
+  key: string,
+  opts: THREE.MeshStandardMaterialParameters
+): THREE.MeshStandardMaterial {
+  let mat = kioskMatCache.get(key);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial(opts);
+    kioskMatCache.set(key, mat);
+  }
+  return mat;
+}
 
 interface LemonadeKioskProps {
   lemonPileCount: number;
@@ -18,6 +38,8 @@ interface LemonadeKioskProps {
   prep: PrepStationState;
   maxPitcherMl: number;
   kioskLevel: number;
+  activeKioskSkin: KioskSkinId;
+  timeOfDay: DayPhase;
   ownedUpgrades: ShopItemId[];
   highlightedStation: StationId | null;
   chopAnimNonce: number;
@@ -388,6 +410,8 @@ export function LemonadeKiosk({
   prep,
   maxPitcherMl,
   kioskLevel,
+  activeKioskSkin,
+  timeOfDay,
   ownedUpgrades,
   highlightedStation,
   chopAnimNonce,
@@ -431,6 +455,43 @@ export function LemonadeKiosk({
   const hasGravityPipe = ownedUpgrades.includes("gravity_pipe");
   const hasNeonSign = ownedUpgrades.includes("neon_sign");
   const hasLoudspeaker = ownedUpgrades.includes("loudspeaker");
+  const hasVipBillboard = ownedUpgrades.includes("vip_billboard");
+  const skin = getKioskSkinDef(activeKioskSkin);
+  const isEveningOrNight = timeOfDay === "sunset" || timeOfDay === "night";
+
+  const stripePrimaryMat = useMemo(
+    () =>
+      getCachedKioskMaterial(`stripe-p-${skin.id}`, {
+        color: skin.stripePrimary,
+        roughness: 0.45,
+      }),
+    [skin.id, skin.stripePrimary]
+  );
+  const stripeSecondaryMat = useMemo(
+    () =>
+      getCachedKioskMaterial(`stripe-s-${skin.id}`, {
+        color: skin.stripeSecondary,
+        roughness: 0.45,
+      }),
+    [skin.id, skin.stripeSecondary]
+  );
+  const counterBodyMat = useMemo(
+    () =>
+      getCachedKioskMaterial(`counter-${skin.id}-${kioskLevel >= 5 ? 5 : 1}`, {
+        color: skin.id === "classic" && kioskLevel >= 5 ? "#fbbf24" : skin.counterColor,
+        roughness: kioskLevel >= 5 ? 0.5 : 0.72,
+      }),
+    [skin.id, skin.counterColor, kioskLevel]
+  );
+  const pillarMat = useMemo(
+    () =>
+      getCachedKioskMaterial(`pillar-${skin.id}-${kioskLevel >= 5 ? 5 : 1}`, {
+        color: kioskLevel >= 5 && skin.id === "classic" ? "#eab308" : skin.pillarColor,
+        metalness: kioskLevel >= 5 ? 0.35 : 0,
+        roughness: 0.55,
+      }),
+    [skin.id, skin.pillarColor, kioskLevel]
+  );
 
   useEffect(() => {
     if (chopAnimNonce !== lastChopRef.current) {
@@ -563,8 +624,6 @@ export function LemonadeKiosk({
   const awningWidth = 5.4 + (kioskLevel - 1) * 0.36;
   const counterWidth = 4.75 + (kioskLevel >= 3 ? 0.55 : 0);
   const tabletopWidth = 4.95 + (kioskLevel >= 3 ? 0.65 : 0);
-  const pillarColor =
-    kioskLevel >= 5 ? "#eab308" : kioskLevel >= 4 ? "#b91c1c" : "#92400e";
 
   const awningStripes = useMemo(() => {
     const count = kioskLevel >= 4 ? 11 : 9;
@@ -585,13 +644,9 @@ export function LemonadeKiosk({
     <group>
       {/* === MAIN LEMONADE KIOSK BOOTH (centered at x:0, z:1.15) === */}
       <group position={[0, 0, 1.15]}>
-        {/* Wooden counter body (widens at Level 3+) */}
-        <mesh position={[0, 0.48, 0]} castShadow receiveShadow>
+        {/* Wooden/themed counter body (widens at Level 3+) */}
+        <mesh position={[0, 0.48, 0]} material={counterBodyMat} castShadow receiveShadow>
           <boxGeometry args={[counterWidth, 0.96, 1.12]} />
-          <meshStandardMaterial
-            color={kioskLevel >= 5 ? "#fbbf24" : "#f59e0b"}
-            roughness={kioskLevel >= 5 ? 0.5 : 0.72}
-          />
         </mesh>
         {/* Front decorative wooden planks */}
         {[-0.22, 0.05, 0.32].map((py) => (
@@ -606,60 +661,48 @@ export function LemonadeKiosk({
           <meshStandardMaterial color="#fef3c7" roughness={0.55} />
         </mesh>
 
-        {/* Four wooden/upgraded awning support pillars */}
+        {/* Four wooden/themed awning support pillars */}
         {[
           [-counterWidth / 2 + 0.12, -0.48],
           [counterWidth / 2 - 0.12, -0.48],
           [-counterWidth / 2 + 0.12, 0.48],
           [counterWidth / 2 - 0.12, 0.48],
         ].map(([px, pz], i) => (
-          <mesh key={i} position={[px, 1.85, pz]} castShadow>
+          <mesh key={i} position={[px, 1.85, pz]} material={pillarMat} castShadow>
             <boxGeometry args={[0.16, 1.75, 0.16]} />
-            <meshStandardMaterial
-              color={pillarColor}
-              metalness={kioskLevel >= 5 ? 0.35 : 0}
-              roughness={0.55}
-            />
           </mesh>
         ))}
 
-        {/* Red-and-White Striped Slanted Awning (expands with kioskLevel) */}
+        {/* Themed Striped Slanted Awning (expands with kioskLevel, reuses cached skin materials) */}
         <group position={[0, 2.86, 0.16]} rotation={[0.24, 0, 0]}>
-          {awningStripes.map((stripe, idx) => (
-            <group key={idx} position={[stripe.x, 0, 0]}>
-              {/* Main sloped stripe */}
-              <mesh castShadow receiveShadow>
-                <boxGeometry args={[stripe.width, 0.14, 2.25 + (kioskLevel - 1) * 0.12]} />
-                <meshStandardMaterial
-                  color={stripe.isRed ? "#ff2a3a" : "#ffffff"}
-                  roughness={0.45}
-                />
-              </mesh>
-              {/* Scalloped front valance drop */}
-              <mesh
-                position={[0, -0.22, 1.08 + (kioskLevel - 1) * 0.06]}
-                castShadow
-              >
-                <cylinderGeometry
-                  args={[stripe.width * 0.48, stripe.width * 0.48, 0.1, 12]}
-                />
-                <meshStandardMaterial
-                  color={stripe.isRed ? "#ff2a3a" : "#ffffff"}
-                  roughness={0.45}
-                />
-              </mesh>
-              <mesh
-                position={[0, -0.14, 1.08 + (kioskLevel - 1) * 0.06]}
-                castShadow
-              >
-                <boxGeometry args={[stripe.width, 0.24, 0.1]} />
-                <meshStandardMaterial
-                  color={stripe.isRed ? "#ff2a3a" : "#ffffff"}
-                  roughness={0.45}
-                />
-              </mesh>
-            </group>
-          ))}
+          {awningStripes.map((stripe, idx) => {
+            const mat = stripe.isRed ? stripePrimaryMat : stripeSecondaryMat;
+            return (
+              <group key={idx} position={[stripe.x, 0, 0]}>
+                {/* Main sloped stripe */}
+                <mesh material={mat} castShadow receiveShadow>
+                  <boxGeometry args={[stripe.width, 0.14, 2.25 + (kioskLevel - 1) * 0.12]} />
+                </mesh>
+                {/* Scalloped front valance drop */}
+                <mesh
+                  position={[0, -0.22, 1.08 + (kioskLevel - 1) * 0.06]}
+                  material={mat}
+                  castShadow
+                >
+                  <cylinderGeometry
+                    args={[stripe.width * 0.48, stripe.width * 0.48, 0.1, 12]}
+                  />
+                </mesh>
+                <mesh
+                  position={[0, -0.14, 1.08 + (kioskLevel - 1) * 0.06]}
+                  material={mat}
+                  castShadow
+                >
+                  <boxGeometry args={[stripe.width, 0.24, 0.1]} />
+                </mesh>
+              </group>
+            );
+          })}
         </group>
 
         {/* LEVEL 2+: Warm glowing string lights along front valance */}
@@ -735,15 +778,45 @@ export function LemonadeKiosk({
           </group>
         )}
 
-        {/* MARKETING: Glowing Neon Sign bar above awning */}
-        {hasNeonSign && (
+        {/* MARKETING & SKIN ILLUMINATED SIGN BAR (glows brighter in Sunset & Night!) */}
+        {(hasNeonSign || skin.id !== "classic") && (
           <group position={[0, 3.25, 0.95]}>
             <mesh>
-              <boxGeometry args={[2.1, 0.24, 0.12]} />
+              <boxGeometry args={[2.35, 0.26, 0.12]} />
+              <meshStandardMaterial
+                color={skin.signColor}
+                emissive={skin.signEmissive}
+                emissiveIntensity={isEveningOrNight ? 1.65 : 0.95}
+              />
+            </mesh>
+            {isEveningOrNight && (
+              <pointLight
+                position={[0, -0.15, 0.4]}
+                color={skin.signColor}
+                intensity={timeOfDay === "night" ? 2.6 : 1.4}
+                distance={7}
+              />
+            )}
+          </group>
+        )}
+
+        {/* PAID MARKETING: Illuminated Night VIP Billboard beside the left awning pillar */}
+        {hasVipBillboard && (
+          <group position={[-counterWidth / 2 - 0.55, 2.25, 0.52]} rotation={[0, 0.22, 0]}>
+            <mesh position={[0, -0.85, 0]} castShadow>
+              <cylinderGeometry args={[0.055, 0.065, 1.7, 8]} />
+              <meshStandardMaterial color="#1e293b" metalness={0.5} roughness={0.45} />
+            </mesh>
+            <mesh castShadow>
+              <boxGeometry args={[1.05, 0.62, 0.1]} />
+              <meshStandardMaterial color="#0f172a" roughness={0.45} />
+            </mesh>
+            <mesh position={[0, 0, 0.06]}>
+              <boxGeometry args={[0.92, 0.48, 0.03]} />
               <meshStandardMaterial
                 color="#facc15"
-                emissive="#fde047"
-                emissiveIntensity={1.1}
+                emissive="#eab308"
+                emissiveIntensity={isEveningOrNight ? 1.55 : 0.75}
               />
             </mesh>
           </group>

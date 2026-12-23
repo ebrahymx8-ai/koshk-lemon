@@ -11,6 +11,10 @@ import type {
   JuiceAddonDefinition,
   JuiceAddonId,
   KioskLevelDefinition,
+  KioskSkinDefinition,
+  KioskSkinId,
+  RushHourState,
+  ShiftQuestState,
   ShopCategory,
   ShopItem,
   ShopItemId,
@@ -431,7 +435,168 @@ export const SHOP_ITEMS: ShopItem[] = [
     accent: "#f43f5e",
     effectLabel: "صبر +12ث • +4 ريال/كوب",
   },
+  {
+    id: "vip_billboard",
+    category: "marketing",
+    name: "لوحة إعلانية ليلية فاخرة",
+    description: "لوحة مضيئة تجذب مفتّش البلدية (VIP) وترفع الإقبال الليلي (+12% فرصة VIP).",
+    price: 260,
+    icon: "🌟",
+    accent: "#eab308",
+    effectLabel: "فرصة VIP +12% • إقبال أعلى",
+  },
+  {
+    id: "influencer_ads",
+    category: "marketing",
+    name: "حملة إعلانات المشاهير",
+    description: "تغطية إعلامية واسعة تضاعف قدوم زبائن VIP (+16%) وتزيد البقشيش (+15%).",
+    price: 450,
+    icon: "📣",
+    accent: "#8b5cf6",
+    effectLabel: "فرصة VIP +16% • بقشيش +15%",
+  },
 ];
+
+export const KIOSK_SKINS: KioskSkinDefinition[] = [
+  {
+    id: "classic",
+    name: "الكلاسيكي الأحمر",
+    description: "مظلة حمراء وبيضاء تقليدية وطاولة خشبية دافئة.",
+    price: 0,
+    icon: "🎪",
+    stripePrimary: "#ff2a3a",
+    stripeSecondary: "#ffffff",
+    counterColor: "#f59e0b",
+    pillarColor: "#b45309",
+    signColor: "#facc15",
+    signEmissive: "#fde047",
+  },
+  {
+    id: "royal_saudi",
+    name: "الأخضر الملكي التراثي",
+    description: "مظلة خضراء زمردية مع شرائط ذهبية ولافتة مضيئة فخمة.",
+    price: 180,
+    icon: "🌴",
+    stripePrimary: "#059669",
+    stripeSecondary: "#fef3c7",
+    counterColor: "#047857",
+    pillarColor: "#ca8a04",
+    signColor: "#34d399",
+    signEmissive: "#10b981",
+  },
+  {
+    id: "coastal_jeddah",
+    name: "ساحل جدة الأزرق",
+    description: "ثيم بحري منعش بألوان الفيروز والأبيض ولافتة سماوية مضيئة.",
+    price: 240,
+    icon: "🌊",
+    stripePrimary: "#0284c7",
+    stripeSecondary: "#f0f9ff",
+    counterColor: "#0369a1",
+    pillarColor: "#0ea5e9",
+    signColor: "#38bdf8",
+    signEmissive: "#0ea5e9",
+  },
+  {
+    id: "desert_sunset",
+    name: "غروب العصر الذهبي",
+    description: "ألوان دافئة متناغمة مع وقت العصر وإضاءة كهرمانية جذابة.",
+    price: 300,
+    icon: "🌇",
+    stripePrimary: "#ea580c",
+    stripeSecondary: "#ffedd5",
+    counterColor: "#c2410c",
+    pillarColor: "#9a3412",
+    signColor: "#fb923c",
+    signEmissive: "#f97316",
+  },
+  {
+    id: "neon_boulevard",
+    name: "بوليفارد النيون الليلي",
+    description: "مظهر ليلي عصري بمظلة داكنة وإضاءة نيون بنفسجية وسماوية ساطعة.",
+    price: 420,
+    icon: "🎡",
+    stripePrimary: "#7c3aed",
+    stripeSecondary: "#1e1b4b",
+    counterColor: "#312e81",
+    pillarColor: "#4338ca",
+    signColor: "#e879f9",
+    signEmissive: "#d946ef",
+  },
+];
+
+const VALID_SKIN_IDS = new Set<string>(KIOSK_SKINS.map((s) => s.id));
+
+export function isValidKioskSkinId(value: unknown): value is KioskSkinId {
+  return typeof value === "string" && VALID_SKIN_IDS.has(value);
+}
+
+export function getKioskSkinDef(id?: KioskSkinId | null): KioskSkinDefinition {
+  const found = KIOSK_SKINS.find((s) => s.id === id);
+  return found ?? KIOSK_SKINS[0];
+}
+
+export function createInitialRushHourState(): RushHourState {
+  return {
+    phase: "idle",
+    priceMultiplier: 1,
+    endsAt: 0,
+  };
+}
+
+export function createShiftQuests(shiftNumber = 1): ShiftQuestState[] {
+  const s = Math.max(1, Math.floor(shiftNumber));
+  const cleanTarget = 4 + ((s - 1) % 3); // 4..6 cups with no angry walkouts
+  const addonTarget = 3 + ((s - 1) % 2); // 3..4 custom add-on cups
+  return [
+    {
+      id: `s${s}-clean`,
+      kind: "clean_sales",
+      title: `بع ${cleanTarget} أكواب بدون مغادرة غاضبة`,
+      progress: 0,
+      target: cleanTarget,
+      reward: 65 + Math.min(45, (s - 1) * 10),
+      completed: false,
+      rewardClaimed: false,
+    },
+    {
+      id: `s${s}-addons`,
+      kind: "addon_sales",
+      title: `سلّم ${addonTarget} طلبات بإضافات مخصصة`,
+      progress: 0,
+      target: addonTarget,
+      reward: 80 + Math.min(50, (s - 1) * 10),
+      completed: false,
+      rewardClaimed: false,
+    },
+    {
+      id: `s${s}-vip`,
+      kind: "vip_serve",
+      title: "أرضِ مفتّش البلدية (VIP) بطلب مطابق",
+      progress: 0,
+      target: 1,
+      reward: 120 + Math.min(60, (s - 1) * 15),
+      completed: false,
+      rewardClaimed: false,
+    },
+  ];
+}
+
+export function getVipSpawnChance(
+  owned: ShopItemId[],
+  reputation: number,
+  activeBranchId: BranchId = DEFAULT_ACTIVE_BRANCH_ID
+): number {
+  let chance = 0.12;
+  if (owned.includes("neon_sign")) chance += 0.04;
+  if (owned.includes("promo_campaign")) chance += 0.06;
+  if (owned.includes("vip_billboard")) chance += 0.12;
+  if (owned.includes("influencer_ads")) chance += 0.16;
+  if (reputation >= 4.5) chance += 0.05;
+  const branch = getBranchDef(activeBranchId);
+  if (branch.priceMultiplier >= 2.0) chance += 0.04;
+  return Math.max(0.08, Math.min(0.55, chance));
+}
 
 export const KIOSK_LEVELS: KioskLevelDefinition[] = [
   {
@@ -769,14 +934,18 @@ export function getCustomerPatienceBonusSec(
 
 export function getCustomerSpawnIntervalMs(
   owned: ShopItemId[],
-  activeBranchId: BranchId = DEFAULT_ACTIVE_BRANCH_ID
+  activeBranchId: BranchId = DEFAULT_ACTIVE_BRANCH_ID,
+  rushActive = false
 ): number {
   let ms = 5000;
-  if (owned.includes("neon_sign")) ms -= 800;
-  if (owned.includes("loudspeaker")) ms -= 800;
-  if (owned.includes("promo_campaign")) ms -= 900;
+  if (owned.includes("neon_sign")) ms -= 650;
+  if (owned.includes("loudspeaker")) ms -= 650;
+  if (owned.includes("promo_campaign")) ms -= 750;
+  if (owned.includes("vip_billboard")) ms -= 550;
+  if (owned.includes("influencer_ads")) ms -= 650;
   const branch = getBranchDef(activeBranchId);
-  return Math.max(1200, Math.round(Math.max(2200, ms) / branch.customerRate));
+  const baseMs = Math.max(1200, Math.round(Math.max(2000, ms) / branch.customerRate));
+  return rushActive ? Math.max(750, Math.round(baseMs / 1.85)) : baseMs;
 }
 
 export function getBranchMaxQueueSize(

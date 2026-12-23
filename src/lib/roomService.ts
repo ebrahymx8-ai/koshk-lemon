@@ -15,7 +15,10 @@ import {
   MAX_ROOM_PLAYERS,
   createInitialAddonStock,
   createInitialBranches,
+  createInitialRushHourState,
+  createShiftQuests,
   getSeatingLevel,
+  isValidKioskSkinId,
   normalizeActiveBranchId,
   normalizeAddonList,
   sanitizeOwnedUpgrades,
@@ -28,10 +31,13 @@ import type {
   DayPhase,
   HeldItem,
   JuiceAddonId,
+  KioskSkinId,
   LocalSaveSnapshot,
   PurchasedGearMap,
   RoomPlayer,
   RoomState,
+  RushHourState,
+  ShiftQuestState,
   ShopItemId,
   TouchScaleSettings,
   VoiceSignalMessage,
@@ -440,6 +446,91 @@ export function normalizeDayPhase(value: unknown): DayPhase {
   return "day";
 }
 
+export function normalizeReputation(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.round(Math.max(1, Math.min(5, value)) * 100) / 100;
+  }
+  return 4.2;
+}
+
+export function normalizeOwnedKioskSkins(input?: unknown[]): KioskSkinId[] {
+  const unique = new Set<KioskSkinId>(["classic"]);
+  if (Array.isArray(input)) {
+    for (const id of input) {
+      if (isValidKioskSkinId(id)) {
+        unique.add(id);
+      }
+    }
+  }
+  return Array.from(unique);
+}
+
+export function normalizeActiveKioskSkin(
+  value: unknown,
+  owned: KioskSkinId[]
+): KioskSkinId {
+  if (isValidKioskSkinId(value) && owned.includes(value)) {
+    return value;
+  }
+  return "classic";
+}
+
+export function normalizeShiftQuests(
+  input: unknown,
+  shiftNumber: number
+): ShiftQuestState[] {
+  const fallback = createShiftQuests(shiftNumber);
+  if (!Array.isArray(input) || input.length === 0) return fallback;
+  const cleaned: ShiftQuestState[] = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== "object") continue;
+    const q = raw as Partial<ShiftQuestState>;
+    if (
+      typeof q.id !== "string" ||
+      !q.id ||
+      (q.kind !== "clean_sales" && q.kind !== "addon_sales" && q.kind !== "vip_serve") ||
+      typeof q.title !== "string" ||
+      typeof q.target !== "number" ||
+      q.target <= 0
+    ) {
+      continue;
+    }
+    const target = Math.max(1, Math.floor(q.target));
+    const progress =
+      typeof q.progress === "number"
+        ? Math.max(0, Math.min(target, Math.floor(q.progress)))
+        : 0;
+    const completed = Boolean(q.completed) || progress >= target;
+    cleaned.push({
+      id: q.id,
+      kind: q.kind,
+      title: q.title,
+      progress,
+      target,
+      reward: typeof q.reward === "number" ? Math.max(10, Math.round(q.reward)) : 60,
+      completed,
+      rewardClaimed: Boolean(q.rewardClaimed),
+    });
+  }
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+export function normalizeRushHour(raw: unknown): RushHourState {
+  if (!raw || typeof raw !== "object") return createInitialRushHourState();
+  const r = raw as Partial<RushHourState>;
+  const phase =
+    r.phase === "warning" || r.phase === "active" ? r.phase : "idle";
+  const priceMultiplier =
+    typeof r.priceMultiplier === "number" && Number.isFinite(r.priceMultiplier)
+      ? Math.max(1, Math.min(2.5, r.priceMultiplier))
+      : 1;
+  const endsAt =
+    typeof r.endsAt === "number" && Number.isFinite(r.endsAt)
+      ? Math.max(0, Math.floor(r.endsAt))
+      : 0;
+  return { phase, priceMultiplier, endsAt };
+}
+
 export function normalizeAddonStock(input?: Partial<AddonStockMap> | null): AddonStockMap {
   const base = createInitialAddonStock();
   if (!input || typeof input !== "object") return base;
@@ -473,6 +564,15 @@ export function readLocalSave(): LocalSaveSnapshot | null {
         const safeActive = branches[rawActive]?.unlocked
           ? rawActive
           : DEFAULT_ACTIVE_BRANCH_ID;
+        const ownedKioskSkins = normalizeOwnedKioskSkins(parsed.ownedKioskSkins);
+        const activeKioskSkin = normalizeActiveKioskSkin(
+          parsed.activeKioskSkin,
+          ownedKioskSkins
+        );
+        const shiftNumber =
+          typeof parsed.shiftNumber === "number" && parsed.shiftNumber >= 1
+            ? Math.floor(parsed.shiftNumber)
+            : 1;
         return {
         balance: typeof parsed.balance === "number" ? Math.max(0, parsed.balance) : 0,
         cupsServed:
@@ -495,6 +595,11 @@ export function readLocalSave(): LocalSaveSnapshot | null {
         seatingLevel,
         addonStock: normalizeAddonStock(parsed.addonStock),
         timeOfDay: normalizeDayPhase(parsed.timeOfDay),
+        reputation: normalizeReputation(parsed.reputation),
+        shiftNumber,
+        shiftQuests: normalizeShiftQuests(parsed.shiftQuests, shiftNumber),
+        ownedKioskSkins,
+        activeKioskSkin,
         roundStartedAt:
           typeof parsed.roundStartedAt === "number" ? parsed.roundStartedAt : undefined,
         lastRoundSummary: parsed.lastRoundSummary ?? null,
@@ -566,6 +671,12 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
   const safeActiveBranch = normalizedBranches[candidateActive]?.unlocked
     ? candidateActive
     : DEFAULT_ACTIVE_BRANCH_ID;
+  const ownedKioskSkins = normalizeOwnedKioskSkins(raw.ownedKioskSkins);
+  const activeKioskSkin = normalizeActiveKioskSkin(raw.activeKioskSkin, ownedKioskSkins);
+  const shiftNumber =
+    typeof raw.shiftNumber === "number" && raw.shiftNumber >= 1
+      ? Math.floor(raw.shiftNumber)
+      : 1;
   const room: RoomState = {
     code: normalizeRoomCode(raw.code ?? "0000"),
     mode: raw.mode === "firebase" ? "firebase" : "local",
@@ -580,6 +691,12 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
     seatingOwned,
     seatingLevel: seatingOwned ? derivedSeatingLevel : 0,
     addonStock: normalizeAddonStock(raw.addonStock),
+    reputation: normalizeReputation(raw.reputation),
+    shiftNumber,
+    shiftQuests: normalizeShiftQuests(raw.shiftQuests, shiftNumber),
+    rushHour: normalizeRushHour(raw.rushHour),
+    ownedKioskSkins,
+    activeKioskSkin,
     sharedBalance: typeof raw.sharedBalance === "number" ? raw.sharedBalance : 0,
     cupsServed: typeof raw.cupsServed === "number" ? raw.cupsServed : 0,
     lemonPileCount:
@@ -651,6 +768,12 @@ export async function createRoom(
     activeBranchId: BranchId;
     timeOfDay?: DayPhase;
     addonStock?: AddonStockMap;
+    reputation?: number;
+    shiftNumber?: number;
+    shiftQuests?: ShiftQuestState[];
+    rushHour?: RushHourState;
+    ownedKioskSkins?: KioskSkinId[];
+    activeKioskSkin?: KioskSkinId;
     branches: BranchesMap;
   }
 ): Promise<RoomActionResult> {
@@ -671,6 +794,15 @@ export async function createRoom(
   const seedSeatingLevel = getSeatingLevel(seedOwned);
   const seedBranches = normalizeBranches(seedState?.branches as Record<string, unknown>);
   const seedActive = normalizeActiveBranchId(seedState?.activeBranchId);
+  const seedOwnedSkins = normalizeOwnedKioskSkins(seedState?.ownedKioskSkins);
+  const seedActiveSkin = normalizeActiveKioskSkin(
+    seedState?.activeKioskSkin,
+    seedOwnedSkins
+  );
+  const seedShift =
+    typeof seedState?.shiftNumber === "number" && seedState.shiftNumber >= 1
+      ? Math.floor(seedState.shiftNumber)
+      : 1;
   const initialRoom: RoomState = {
     code,
     mode: isFirebaseConfigured ? "firebase" : "local",
@@ -687,6 +819,12 @@ export async function createRoom(
     seatingOwned: seedSeatingLevel > 0,
     seatingLevel: seedSeatingLevel,
     addonStock: normalizeAddonStock(seedState?.addonStock),
+    reputation: normalizeReputation(seedState?.reputation),
+    shiftNumber: seedShift,
+    shiftQuests: normalizeShiftQuests(seedState?.shiftQuests, seedShift),
+    rushHour: normalizeRushHour(seedState?.rushHour),
+    ownedKioskSkins: seedOwnedSkins,
+    activeKioskSkin: seedActiveSkin,
     sharedBalance: seedState?.balance ?? 0,
     cupsServed: seedState?.cupsServed ?? 0,
     lemonPileCount: seedState?.lemonPileCount ?? INITIAL_LEMON_PILE,
@@ -1243,6 +1381,10 @@ export interface EconomyTransactionInput {
   branches?: BranchesMap;
   unlockedBranches?: BranchId[];
   addonStock?: AddonStockMap;
+  ownedKioskSkins?: KioskSkinId[];
+  activeKioskSkin?: KioskSkinId;
+  shiftQuests?: ShiftQuestState[];
+  reputation?: number;
 }
 
 /**
@@ -1285,6 +1427,15 @@ export async function applyRoomEconomyTransaction(
           txInput.unlockedBranches
         )
       : current.branches;
+    const mergedSkins = txInput.ownedKioskSkins
+      ? normalizeOwnedKioskSkins([
+          ...(current.ownedKioskSkins ?? ["classic"]),
+          ...txInput.ownedKioskSkins,
+        ])
+      : normalizeOwnedKioskSkins(current.ownedKioskSkins);
+    const nextActiveSkin = txInput.activeKioskSkin
+      ? normalizeActiveKioskSkin(txInput.activeKioskSkin, mergedSkins)
+      : normalizeActiveKioskSkin(current.activeKioskSkin, mergedSkins);
     return {
       ...current,
       sharedBalance: Math.max(0, Math.round(rawNextBalance)),
@@ -1307,6 +1458,15 @@ export async function applyRoomEconomyTransaction(
       addonStock: txInput.addonStock
         ? normalizeAddonStock(txInput.addonStock)
         : current.addonStock,
+      ownedKioskSkins: mergedSkins,
+      activeKioskSkin: nextActiveSkin,
+      shiftQuests: txInput.shiftQuests
+        ? normalizeShiftQuests(txInput.shiftQuests, current.shiftNumber)
+        : current.shiftQuests,
+      reputation:
+        typeof txInput.reputation === "number"
+          ? normalizeReputation(txInput.reputation)
+          : current.reputation,
       processedTxIds: [...processed.slice(-79), txInput.transactionId],
       updatedAt: now,
     };
@@ -1358,6 +1518,12 @@ export async function syncRoomProgress(
       | "unlockedBranches"
       | "timeOfDay"
       | "addonStock"
+      | "reputation"
+      | "shiftNumber"
+      | "shiftQuests"
+      | "rushHour"
+      | "ownedKioskSkins"
+      | "activeKioskSkin"
       | "branches"
     >
   >
@@ -1393,6 +1559,13 @@ export async function syncRoomProgress(
               ? { ...current.purchasedGear, ...patch.purchasedGear }
               : current.purchasedGear
           );
+          const mergedSkins = normalizeOwnedKioskSkins([
+            ...(current.ownedKioskSkins ?? ["classic"]),
+            ...(patch.ownedKioskSkins ?? []),
+          ]);
+          const nextActiveSkin = patch.activeKioskSkin
+            ? normalizeActiveKioskSkin(patch.activeKioskSkin, mergedSkins)
+            : normalizeActiveKioskSkin(current.activeKioskSkin, mergedSkins);
           tx.set(
             ref,
             stripUndefinedDeep({
@@ -1400,6 +1573,8 @@ export async function syncRoomProgress(
               ...patch,
               ownedUpgrades: mergedUpgrades,
               purchasedGear: mergedGear,
+              ownedKioskSkins: mergedSkins,
+              activeKioskSkin: nextActiveSkin,
               updatedAt: Date.now(),
             })
           );

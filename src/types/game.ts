@@ -34,10 +34,54 @@ export type ShopItemId =
   | "addon_mint"
   | "addon_honey"
   | "addon_luxury_bottles"
-  // Marketing
+  // Marketing & Reputation
   | "neon_sign"
   | "loudspeaker"
-  | "promo_campaign";
+  | "promo_campaign"
+  | "vip_billboard"
+  | "influencer_ads";
+
+export type KioskSkinId =
+  | "classic"
+  | "royal_saudi"
+  | "coastal_jeddah"
+  | "desert_sunset"
+  | "neon_boulevard";
+
+export interface KioskSkinDefinition {
+  id: KioskSkinId;
+  name: string;
+  description: string;
+  price: number;
+  icon: string;
+  stripePrimary: string;
+  stripeSecondary: string;
+  counterColor: string;
+  pillarColor: string;
+  signColor: string;
+  signEmissive: string;
+}
+
+export type ShiftQuestKind = "clean_sales" | "addon_sales" | "vip_serve";
+
+export interface ShiftQuestState {
+  id: string;
+  kind: ShiftQuestKind;
+  title: string;
+  progress: number;
+  target: number;
+  reward: number;
+  completed: boolean;
+  rewardClaimed: boolean;
+}
+
+export type RushHourPhase = "idle" | "warning" | "active";
+
+export interface RushHourState {
+  phase: RushHourPhase;
+  priceMultiplier: number; // 1 | 1.5 | 2
+  endsAt: number; // epoch ms when current warning/active phase ends
+}
 
 export interface ShopItem {
   id: ShopItemId;
@@ -249,6 +293,12 @@ export interface RoomState {
   activeBranchId: BranchId;
   unlockedBranches?: BranchId[];
   timeOfDay: DayPhase;
+  reputation: number; // 1.0..5.0
+  shiftNumber: number;
+  shiftQuests: ShiftQuestState[];
+  rushHour: RushHourState;
+  ownedKioskSkins: KioskSkinId[];
+  activeKioskSkin: KioskSkinId;
   tableLightingOwned: boolean;
   seatingOwned: boolean;
   seatingLevel: number;
@@ -293,6 +343,11 @@ export interface LocalSaveSnapshot {
   seatingLevel?: number;
   addonStock?: AddonStockMap;
   timeOfDay?: DayPhase;
+  reputation?: number;
+  shiftNumber?: number;
+  shiftQuests?: ShiftQuestState[];
+  ownedKioskSkins?: KioskSkinId[];
+  activeKioskSkin?: KioskSkinId;
   roundStartedAt?: number;
   lastRoundSummary?: RoundSummary | null;
 }
@@ -319,6 +374,7 @@ export interface CustomerOrderInfo {
   seatIndex?: number | null;
   seated?: boolean;
   requestedAddons: JuiceAddonId[];
+  isVip?: boolean;
   drinkDurationSec?: number;
   patience: number; // 0..100
   maxPatienceSec: number;

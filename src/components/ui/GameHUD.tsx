@@ -28,6 +28,8 @@ import type {
   MobileInputState,
   NearbyVoicePeer,
   RoomState,
+  RushHourState,
+  ShiftQuestState,
   ShopItemId,
   VoiceStatus,
 } from "@/types/game";
@@ -42,6 +44,11 @@ interface GameHUDProps {
   activeBranchId: BranchId;
   branches: BranchesMap;
   timeOfDay: DayPhase;
+  reputation: number;
+  shiftNumber: number;
+  shiftQuests: ShiftQuestState[];
+  rushHour: RushHourState;
+  rushCountdownSec: number;
   activeCustomersCount: number;
   maxActiveCustomers: number;
   cupSellPrice: number;
@@ -168,6 +175,11 @@ export function GameHUD({
   activeBranchId,
   branches,
   timeOfDay,
+  reputation,
+  shiftNumber,
+  shiftQuests,
+  rushHour,
+  rushCountdownSec,
   activeCustomersCount,
   maxActiveCustomers,
   cupSellPrice,
@@ -397,6 +409,32 @@ export function GameHUD({
         </div>
       </div>
 
+      {/* === COMPACT RUSH HOUR ALERT PILL (Top-center, never blocks crosshair or corner HUD) === */}
+      {!uiModalOpen && !isMenuVisible && rushHour.phase !== "idle" && (
+        <div
+          style={{ top: "max(0.75rem, env(safe-area-inset-top))" }}
+          className="pointer-events-none fixed left-1/2 z-30 -translate-x-1/2"
+        >
+          <div
+            className={`flex items-center gap-1.5 rounded-full border-2 px-3.5 py-1 text-xs font-black shadow-lg backdrop-blur-xs sm:text-sm ${
+              rushHour.phase === "active"
+                ? "animate-pulse border-yellow-300 bg-gradient-to-r from-red-600 to-orange-500 text-white"
+                : "border-amber-300 bg-amber-400/95 text-slate-950"
+            }`}
+          >
+            {rushHour.phase === "active" ? (
+              <span>
+                🔥 ساعة الذروة! السعر ×{rushHour.priceMultiplier} ({rushCountdownSec}ث)
+              </span>
+            ) : (
+              <span>
+                ⚡ ساعة الذروة خلال {rushCountdownSec}ث! (×{rushHour.priceMultiplier})
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* === SLIDE-OUT / DROPDOWN MENU DRAWER (Touch-Scrollable with Pinned Header & Quick Actions Footer) === */}
       {isMenuVisible && (
         <div
@@ -472,11 +510,65 @@ export function GameHUD({
                       ? "🌇 العصر"
                       : "🌙 الليل"}
                 </span>
+                <span className="text-amber-700">
+                  ⭐ التقييم: {reputation.toFixed(1)}/5
+                </span>
                 {openBranchesCount > 0 && (
-                  <span className="text-emerald-700">
-                    🗺️ الفروع: {openBranchesCount}
+                  <span className="col-span-2 text-emerald-700">
+                    🗺️ الفروع المفتوحة: {openBranchesCount}
                   </span>
                 )}
+              </div>
+
+              {/* Daily Shift Quests Card */}
+              <div className="shrink-0 space-y-1.5 rounded-2xl border-2 border-amber-300 bg-gradient-to-b from-amber-50 to-yellow-50/70 p-2 [@media(max-height:500px)]:p-1.5">
+                <div className="flex items-center justify-between text-[11px] font-black text-amber-950">
+                  <span>📋 مهمات الوردية #{shiftNumber}</span>
+                  <span className="text-[10px] font-bold text-amber-700">
+                    {shiftQuests.filter((q) => q.completed).length}/{shiftQuests.length} مكتملة
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  {shiftQuests.map((q) => {
+                    const pct = Math.min(100, Math.round((q.progress / q.target) * 100));
+                    return (
+                      <div
+                        key={q.id}
+                        className={`rounded-xl border px-2 py-1.5 text-[10px] ${
+                          q.completed
+                            ? "border-emerald-300 bg-emerald-50/90 text-emerald-950"
+                            : "border-amber-200 bg-white text-slate-800"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1 font-black">
+                          <span className="truncate">{q.title}</span>
+                          <span
+                            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-black ${
+                              q.completed
+                                ? "bg-emerald-500 text-white"
+                                : "bg-amber-200 text-amber-950"
+                            }`}
+                          >
+                            {q.completed ? "✓ مكتملة" : `+${q.reward} ر`}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5">
+                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200">
+                            <div
+                              className={`h-full rounded-full transition-all ${
+                                q.completed ? "bg-emerald-500" : "bg-amber-400"
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span className="font-mono text-[9px] font-extrabold text-slate-500">
+                            {q.progress}/{q.target}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Scrollable 20 Saudi Regional Branches List (touch-pan-y, buy locked with real balance, switch unlocked) */}
@@ -799,7 +891,7 @@ export function GameHUD({
                   className="flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 border-slate-200 bg-slate-50 py-1.5 text-xs font-black text-slate-700 transition hover:bg-slate-100 active:scale-95"
                 >
                   <span className="text-base">{muted ? "🔈" : "🔊"}</span>
-                  <span>{muted ? "صامت" : "الصوت"}</span>
+                  <span>{muted ? "المؤثرات: كتم" : "المؤثرات"}</span>
                 </button>
 
                 <button
@@ -1244,7 +1336,18 @@ export function GameHUD({
           !isMenuVisible &&
           aimedCustomer &&
           aimedCustomer.status === "waiting" && (
-            <div className="pointer-events-none flex flex-wrap items-center gap-1.5 rounded-2xl border-2 border-amber-300 bg-slate-900/85 px-3 py-1.5 text-xs font-black text-white shadow-lg backdrop-blur-xs">
+            <div
+              className={`pointer-events-none flex flex-wrap items-center gap-1.5 rounded-2xl border-2 px-3 py-1.5 text-xs font-black text-white shadow-lg backdrop-blur-xs ${
+                aimedCustomer.isVip
+                  ? "border-yellow-300 bg-amber-950/92 ring-2 ring-yellow-300/60"
+                  : "border-amber-300 bg-slate-900/85"
+              }`}
+            >
+              {aimedCustomer.isVip && (
+                <span className="rounded-full bg-yellow-400 px-2 py-0.5 text-[10px] font-black text-slate-950">
+                  👑 VIP (+40% بقشيش)
+                </span>
+              )}
               <span>طلب {aimedCustomer.name}:</span>
               {aimedCustomer.requestedAddons.length === 0 ? (
                 <span className="rounded-full bg-yellow-300/20 px-2 py-0.5 text-yellow-200">

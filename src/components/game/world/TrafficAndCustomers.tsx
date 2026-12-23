@@ -228,6 +228,7 @@ function CartoonPersonModel({
   highlighted,
   wantsLemonade,
   holdingCup,
+  isVip,
   requestedAddons,
   isAngry,
   leavingAngry,
@@ -243,6 +244,7 @@ function CartoonPersonModel({
   highlighted?: boolean;
   wantsLemonade?: boolean;
   holdingCup?: boolean;
+  isVip?: boolean;
   requestedAddons?: JuiceAddonId[];
   isAngry?: boolean;
   leavingAngry?: boolean;
@@ -367,11 +369,34 @@ function CartoonPersonModel({
         <sphereGeometry args={[0.24, 14, 14]} />
         <meshStandardMaterial color={headColor} roughness={0.6} />
       </mesh>
-      {/* Hair cap */}
-      <mesh position={[0, 1.68, -0.03]} castShadow>
-        <sphereGeometry args={[0.23, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.55]} />
-        <meshStandardMaterial color={hairColor} roughness={0.8} />
-      </mesh>
+      {/* Hair cap (or Golden VIP Municipal Inspector Crown Hat) */}
+      {isVip ? (
+        <group position={[0, 1.82, 0]}>
+          <mesh castShadow>
+            <cylinderGeometry args={[0.24, 0.2, 0.18, 8]} />
+            <meshStandardMaterial
+              color="#facc15"
+              emissive="#eab308"
+              emissiveIntensity={0.55}
+              metalness={0.55}
+              roughness={0.22}
+            />
+          </mesh>
+          <mesh position={[0, 0.12, 0]}>
+            <sphereGeometry args={[0.075, 10, 8]} />
+            <meshStandardMaterial
+              color="#fef08a"
+              emissive="#facc15"
+              emissiveIntensity={0.8}
+            />
+          </mesh>
+        </group>
+      ) : (
+        <mesh position={[0, 1.68, -0.03]} castShadow>
+          <sphereGeometry args={[0.23, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.55]} />
+          <meshStandardMaterial color={hairColor} roughness={0.8} />
+        </mesh>
+      )}
       {/* Cute Cartoon Eyes */}
       <mesh position={[-0.08, 1.58, 0.21]}>
         <sphereGeometry args={[0.032, 8, 8]} />
@@ -524,6 +549,7 @@ interface CustomerActorProps {
   seatOccupancyRef: React.MutableRefObject<Record<string, string | null>>;
   onCustomerArrived: (customerId: string) => void;
   onCustomerFinished: (customerId: string) => void;
+  onSeatSound: (kind: "seat_sit" | "seat_stand") => void;
 }
 
 type PostPurchasePhase = "walk_to_seat" | "sitting_drink" | "standing_up" | "walk_away";
@@ -534,6 +560,7 @@ function WaitingCustomerActor({
   seatOccupancyRef,
   onCustomerArrived,
   onCustomerFinished,
+  onSeatSound,
 }: CustomerActorProps) {
   const groupRef = useRef<THREE.Group>(null);
   const seatSpec =
@@ -627,6 +654,7 @@ function WaitingCustomerActor({
           groupRef.current.rotation.y = seatSpec.rotation;
           sitTimerRef.current = 0;
           postPhaseRef.current = "sitting_drink";
+          onSeatSound("seat_sit");
         }
         return;
       }
@@ -645,6 +673,7 @@ function WaitingCustomerActor({
           }
           sipActiveRef.current = false;
           postPhaseRef.current = "standing_up";
+          onSeatSound("seat_stand");
         }
         return;
       }
@@ -736,10 +765,19 @@ function WaitingCustomerActor({
         highlighted={highlighted && isWaiting}
         wantsLemonade={isWaiting}
         holdingCup={holdingCup}
+        isVip={Boolean(customer.isVip)}
         requestedAddons={customer.requestedAddons}
         isAngry={isAngry}
         leavingAngry={isLeavingAngry}
       />
+
+      {/* Golden Aura Ring under VIP Municipal Inspector */}
+      {customer.isVip && isWaiting && (
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.025, 0]}>
+          <ringGeometry args={[0.48, 0.62, 24]} />
+          <meshBasicMaterial color="#facc15" />
+        </mesh>
+      )}
 
       {/* Patience timer bar (100 -> 0: green -> yellow -> red) & anger '!' indicator ONLY while waiting/angry */}
       {(isWaiting || isLeavingAngry) && (customer.arrived || isLeavingAngry) && (
@@ -767,6 +805,7 @@ interface TrafficAndCustomersProps {
   seatOccupancyRef: React.MutableRefObject<Record<string, string | null>>;
   onCustomerArrived: (customerId: string) => void;
   onCustomerFinished: (customerId: string) => void;
+  onSeatSound: (kind: "seat_sit" | "seat_stand") => void;
 }
 
 export function TrafficAndCustomers({
@@ -776,6 +815,7 @@ export function TrafficAndCustomers({
   seatOccupancyRef,
   onCustomerArrived,
   onCustomerFinished,
+  onSeatSound,
 }: TrafficAndCustomersProps) {
   return (
     <group>
@@ -799,6 +839,7 @@ export function TrafficAndCustomers({
           seatOccupancyRef={seatOccupancyRef}
           onCustomerArrived={onCustomerArrived}
           onCustomerFinished={onCustomerFinished}
+          onSeatSound={onSeatSound}
         />
       ))}
     </group>
