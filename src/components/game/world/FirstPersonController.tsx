@@ -35,7 +35,7 @@ interface FirstPersonControllerProps {
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   dropPosRef: React.MutableRefObject<[number, number, number]>;
   onAimChange: (hit: RawAimHit | null) => void;
-  onPointerLockChange: (locked: boolean) => void;
+  onPointerLockChange?: (locked: boolean) => void;
   onTriggerInteract: () => void;
   onTriggerDrop: () => void;
 }
@@ -338,11 +338,11 @@ export function FirstPersonController({
         selector="#koshk-canvas-lock-trigger"
         onLock={() => {
           isLockedRef.current = true;
-          onPointerLockChange(true);
+          onPointerLockChange?.(true);
         }}
         onUnlock={() => {
           isLockedRef.current = false;
-          onPointerLockChange(false);
+          onPointerLockChange?.(false);
         }}
       />
 

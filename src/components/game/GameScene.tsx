@@ -38,7 +38,7 @@ interface GameSceneProps {
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   dropPosRef: React.MutableRefObject<[number, number, number]>;
   onAimChange: (hit: RawAimHit | null) => void;
-  onPointerLockChange: (locked: boolean) => void;
+  onPointerLockChange?: (locked: boolean) => void;
   onTriggerInteract: () => void;
   onTriggerDrop: () => void;
   onCustomerArrived: (customerId: string) => void;

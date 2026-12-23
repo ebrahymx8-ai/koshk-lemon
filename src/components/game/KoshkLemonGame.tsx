@@ -39,10 +39,7 @@ import type { RawAimHit } from "@/components/game/world/FirstPersonController";
 import { GameHUD } from "@/components/ui/GameHUD";
 import { ShopModal } from "@/components/ui/ShopModal";
 import { RoomModal } from "@/components/ui/RoomModal";
-import {
-  MobileLandscapeGuard,
-  requestLandscapeFullscreen,
-} from "@/components/ui/MobileLandscapeGuard";
+import { MobileLandscapeGuard } from "@/components/ui/MobileLandscapeGuard";
 import type {
   BranchId,
   BranchesMap,
@@ -156,7 +153,6 @@ export function KoshkLemonGame() {
 
   // Aim & UI state
   const [aimHit, setAimHit] = useState<RawAimHit | null>(null);
-  const [pointerLocked, setPointerLocked] = useState<boolean>(false);
   const [shopOpen, setShopOpen] = useState<boolean>(false);
   const [roomModalOpen, setRoomModalOpen] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
@@ -1065,12 +1061,6 @@ export function KoshkLemonGame() {
     pushToast("غادرت الغرفة الجماعية", "info");
   }, [room, getPlayerId, pushToast]);
 
-  const handleRequestLock = useCallback(() => {
-    void requestLandscapeFullscreen();
-    const el = document.getElementById("koshk-canvas-lock-trigger");
-    el?.click();
-  }, []);
-
   const uiModalOpen = shopOpen || roomModalOpen || portraitBlocked;
 
   return (
@@ -1093,7 +1083,6 @@ export function KoshkLemonGame() {
         mobileInputRef={mobileInputRef}
         dropPosRef={dropPosRef}
         onAimChange={setAimHit}
-        onPointerLockChange={setPointerLocked}
         onTriggerInteract={handleTriggerInteract}
         onTriggerDrop={handleTriggerDrop}
         onCustomerArrived={handleCustomerArrived}
@@ -1110,7 +1099,6 @@ export function KoshkLemonGame() {
         heldItem={heldItem}
         carryLimit={carryLimit}
         interactTarget={interactTarget}
-        pointerLocked={pointerLocked}
         uiModalOpen={uiModalOpen}
         room={room}
         muted={muted}
@@ -1129,7 +1117,6 @@ export function KoshkLemonGame() {
         onToggleMobileControls={() => setShowMobileControls((v) => !v)}
         onTriggerInteract={handleTriggerInteract}
         onTriggerDrop={handleTriggerDrop}
-        onRequestLock={handleRequestLock}
       />
 
       <ShopModal

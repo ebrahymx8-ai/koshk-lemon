@@ -22,7 +22,6 @@ interface GameHUDProps {
   heldItem: HeldItem;
   carryLimit: number;
   interactTarget: InteractTarget | null;
-  pointerLocked: boolean;
   uiModalOpen: boolean;
   room: RoomState | null;
   muted: boolean;
@@ -35,7 +34,6 @@ interface GameHUDProps {
   onToggleMobileControls: () => void;
   onTriggerInteract: () => void;
   onTriggerDrop: () => void;
-  onRequestLock: () => void;
 }
 
 interface TrackedPointer {
@@ -92,7 +90,6 @@ export function GameHUD({
   heldItem,
   carryLimit,
   interactTarget,
-  pointerLocked,
   uiModalOpen,
   room,
   muted,
@@ -105,7 +102,6 @@ export function GameHUD({
   onToggleMobileControls,
   onTriggerInteract,
   onTriggerDrop,
-  onRequestLock,
 }: GameHUDProps) {
   // Independent multi-touch pointer tracking by pointerId
   const activePointersRef = useRef<Map<number, TrackedPointer>>(new Map());
@@ -282,7 +278,7 @@ export function GameHUD({
         </div>
       </div>
 
-      {/* === CENTER CROSSHAIR & INTERACTION PROMPT === */}
+      {/* === CENTER CROSSHAIR === */}
       <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-center">
         {/* Crosshair */}
         <div
@@ -302,45 +298,6 @@ export function GameHUD({
             }`}
           />
         </div>
-
-        {/* Interactive Contextual Prompt */}
-        {interactTarget && !uiModalOpen && (
-          <div className="mt-5 flex flex-col items-center gap-1">
-            <div
-              className={`rounded-2xl border-2 px-4 py-2 text-center shadow-xl backdrop-blur-sm ${
-                interactTarget.canInteract
-                  ? "border-yellow-300 bg-slate-950/85 text-white"
-                  : "border-white/30 bg-slate-900/75 text-slate-200"
-              }`}
-            >
-              <div className="flex items-center justify-center gap-2 text-sm font-black">
-                {interactTarget.canInteract && (
-                  <span className="rounded-lg bg-yellow-400 px-2 py-0.5 text-xs font-black text-slate-950">
-                    E / نقر
-                  </span>
-                )}
-                <span>{interactTarget.label}</span>
-              </div>
-              {interactTarget.sublabel && (
-                <div className="mt-0.5 text-xs font-bold text-amber-200">
-                  {interactTarget.sublabel}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Click-to-Lock Hint Banner when desktop pointer isn't locked */}
-        {!pointerLocked && !uiModalOpen && !showMobileControls && (
-          <button
-            type="button"
-            onClick={onRequestLock}
-            className="pointer-events-auto mt-8 cursor-pointer rounded-2xl border-2 border-yellow-300 bg-slate-950/80 px-5 py-2.5 text-sm font-black text-white shadow-2xl backdrop-blur-sm transition hover:bg-slate-900"
-          >
-            🖱️ انقر هنا لبدء التحكم بمنظور الشخص الأول • WASD للحركة • E أو نقر
-            للتفاعل • ESC لإظهار المؤشر
-          </button>
-        )}
       </div>
 
       {/* === FLOATING EARNINGS / ACTION TOASTS === */}
