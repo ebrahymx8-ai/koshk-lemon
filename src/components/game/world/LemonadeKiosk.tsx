@@ -10,13 +10,39 @@ import {
   getKioskSkinDef,
 } from "@/lib/shopCatalog";
 import { STATION_POSITIONS } from "@/lib/worldLayout";
+import { STATION_IDS } from "@/lib/roomService";
 import type {
   DayPhase,
   KioskSkinId,
   PrepStationState,
   ShopItemId,
   StationId,
+  SyncedStationsMap,
 } from "@/types/game";
+
+const STATION_BAR_BG_MAT = new THREE.MeshBasicMaterial({
+  color: "#0f172a",
+  transparent: true,
+  opacity: 0.78,
+});
+const STATION_BAR_PROC_MAT = new THREE.MeshStandardMaterial({
+  color: "#fbbf24",
+  emissive: "#f59e0b",
+  emissiveIntensity: 0.75,
+  roughness: 0.35,
+});
+const STATION_BAR_READY_MAT = new THREE.MeshStandardMaterial({
+  color: "#10b981",
+  emissive: "#34d399",
+  emissiveIntensity: 0.95,
+  roughness: 0.3,
+});
+const STATION_READY_RING_MAT = new THREE.MeshBasicMaterial({
+  color: "#34d399",
+  transparent: true,
+  opacity: 0.82,
+  side: THREE.DoubleSide,
+});
 
 const kioskMatCache = new Map<string, THREE.MeshStandardMaterial>();
 function getCachedKioskMaterial(
@@ -36,6 +62,8 @@ interface LemonadeKioskProps {
   pickBurstNonce: number;
   pickBurstCount: number;
   prep: PrepStationState;
+  stations: SyncedStationsMap;
+  stationsRef: React.MutableRefObject<SyncedStationsMap>;
   maxPitcherMl: number;
   kioskLevel: number;
   activeKioskSkin: KioskSkinId;
@@ -408,6 +436,8 @@ export function LemonadeKiosk({
   pickBurstNonce,
   pickBurstCount,
   prep,
+  stations,
+  stationsRef,
   maxPitcherMl,
   kioskLevel,
   activeKioskSkin,
@@ -428,6 +458,10 @@ export function LemonadeKiosk({
   const lastPourRef = useRef<number>(pourAnimNonce);
   const pourTimerRef = useRef<number>(0);
   const displayJuiceRatioRef = useRef<number>(0);
+  const displayCutterProgRef = useRef<number>(0);
+  const displayJuicerProgRef = useRef<number>(0);
+  const lastSyncedCutterNonceRef = useRef<number>(-1);
+  const lastSyncedJuicerNonceRef = useRef<number>(-1);
 
   const pitcherJuiceMeshRef = useRef<THREE.Mesh>(null);
   const electricRotorRef = useRef<THREE.Mesh>(null);
@@ -438,6 +472,15 @@ export function LemonadeKiosk({
   const gravityFlowRef = useRef<THREE.Mesh>(null);
   const activeCupFillRef = useRef<THREE.Mesh>(null);
   const crownRef = useRef<THREE.Group>(null);
+
+  // Synced 3D Cutter & Juicer progress/readiness HUD refs (mutated inside useFrame -> zero setState)
+  const cutterBarGroupRef = useRef<THREE.Group>(null);
+  const cutterBarFillRef = useRef<THREE.Mesh>(null);
+  const cutterReadyRingRef = useRef<THREE.Mesh>(null);
+  const juicerBarGroupRef = useRef<THREE.Group>(null);
+  const juicerBarFillRef = useRef<THREE.Mesh>(null);
+  const juicerReadyRingRef = useRef<THREE.Mesh>(null);
+  const juicerLemonGroupRef = useRef<THREE.Group>(null);
 
   const juicerTier = getActiveJuicerTier(ownedUpgrades);
   const hasUpgradedBoard =
@@ -514,14 +557,51 @@ export function LemonadeKiosk({
     }
   }, [pourAnimNonce]);
 
-  const targetJuiceFillRatio = Math.min(
-    1,
-    prep.pitcherJuiceMl / Math.max(100, maxPitcherMl)
-  );
+  const cutterStation = stations[STATION_IDS.CUTTER];
+  const juicerStation = stations[STATION_IDS.JUICER];
+  const cutterWholeCount =
+    cutterStation?.status === "processing"
+      ? cutterStation.inputCount
+      : prep.boardWholeLemons;
+  const cutterReadyHalvesCount =
+    cutterStation?.status === "ready" && cutterStation.outputItem === "cut_lemon"
+      ? cutterStation.outputCount
+      : prep.boardCutHalves;
+  const juicerActiveLemonCount =
+    juicerStation?.status === "processing" && juicerStation.hasLemon
+      ? Math.max(1, juicerStation.inputCount)
+      : 0;
+  const syncedPitcherMl = juicerStation ? juicerStation.juiceMl : prep.pitcherJuiceMl;
 
   useFrame(({ clock }, delta) => {
     const dt = Math.min(delta, 0.05);
     const t = clock.getElapsedTime();
+
+    // Read authoritative synced station state directly from stationsRef (instant remote updates, zero setState)
+    const liveCutter = stationsRef.current[STATION_IDS.CUTTER];
+    const liveJuicer = stationsRef.current[STATION_IDS.JUICER];
+
+    if (liveCutter) {
+      if (lastSyncedCutterNonceRef.current === -1) {
+        lastSyncedCutterNonceRef.current = liveCutter.actionNonce;
+      } else if (liveCutter.actionNonce !== lastSyncedCutterNonceRef.current) {
+        lastSyncedCutterNonceRef.current = liveCutter.actionNonce;
+        if (liveCutter.status !== "idle") {
+          chopTimerRef.current = 0.24;
+        }
+      }
+    }
+
+    if (liveJuicer) {
+      if (lastSyncedJuicerNonceRef.current === -1) {
+        lastSyncedJuicerNonceRef.current = liveJuicer.actionNonce;
+      } else if (liveJuicer.actionNonce !== lastSyncedJuicerNonceRef.current) {
+        lastSyncedJuicerNonceRef.current = liveJuicer.actionNonce;
+        if (liveJuicer.status === "processing" || liveJuicer.status === "ready") {
+          squeezeTimerRef.current = 0.46;
+        }
+      }
+    }
 
     if (knifeRef.current) {
       if (chopTimerRef.current > 0) {
@@ -542,15 +622,96 @@ export function LemonadeKiosk({
     if (pourTimerRef.current > 0) {
       pourTimerRef.current = Math.max(0, pourTimerRef.current - dt);
     }
-    const squeezePulse =
+    const juicerIsProcessing = liveJuicer?.status === "processing";
+    const baseSqueezePulse =
       squeezeTimerRef.current > 0
         ? Math.sin((squeezeTimerRef.current / 0.42) * Math.PI)
         : 0;
+    const squeezePulse = juicerIsProcessing
+      ? Math.max(baseSqueezePulse, 0.52 + Math.sin(t * 14) * 0.48)
+      : baseSqueezePulse;
+
+    // 3D Cutter progress bar & green readiness glow
+    if (cutterBarGroupRef.current && cutterBarFillRef.current && liveCutter) {
+      const showBar = liveCutter.status !== "idle";
+      cutterBarGroupRef.current.visible = showBar;
+      if (showBar) {
+        const targetProg =
+          liveCutter.status === "ready" ? 1 : Math.max(0.08, liveCutter.progress);
+        displayCutterProgRef.current = THREE.MathUtils.lerp(
+          displayCutterProgRef.current,
+          targetProg,
+          1 - Math.exp(-12 * dt)
+        );
+        const fill = Math.max(0.06, Math.min(1, displayCutterProgRef.current));
+        cutterBarFillRef.current.scale.set(fill, 1, 1);
+        cutterBarFillRef.current.position.x = -0.25 * (1 - fill);
+        const nextMat =
+          liveCutter.status === "ready" ? STATION_BAR_READY_MAT : STATION_BAR_PROC_MAT;
+        if (cutterBarFillRef.current.material !== nextMat) {
+          cutterBarFillRef.current.material = nextMat;
+        }
+      } else {
+        displayCutterProgRef.current = 0;
+      }
+    }
+    if (cutterReadyRingRef.current && liveCutter) {
+      const isReady = liveCutter.status === "ready" && liveCutter.outputCount > 0;
+      cutterReadyRingRef.current.visible = isReady;
+      if (isReady) {
+        const pulse = 1 + Math.sin(t * 5.2) * 0.045;
+        cutterReadyRingRef.current.scale.set(pulse, pulse, 1);
+      }
+    }
+
+    // 3D Juicer progress bar, spinning lemon inside press, & green readiness glow
+    const liveJuiceMl = liveJuicer ? liveJuicer.juiceMl : prep.pitcherJuiceMl;
+    const liveJuiceFillRatio = Math.min(1, liveJuiceMl / Math.max(100, maxPitcherMl));
+    const juicerIsReady =
+      liveJuicer?.status === "ready" && liveJuiceMl >= CUP_JUICE_COST_ML;
+
+    if (juicerBarGroupRef.current && juicerBarFillRef.current && liveJuicer) {
+      const showBar = juicerIsProcessing || juicerIsReady;
+      juicerBarGroupRef.current.visible = showBar;
+      if (showBar) {
+        const targetProg = juicerIsProcessing
+          ? Math.max(0.14, liveJuicer.progress)
+          : Math.max(0.18, liveJuiceFillRatio);
+        displayJuicerProgRef.current = THREE.MathUtils.lerp(
+          displayJuicerProgRef.current,
+          targetProg,
+          1 - Math.exp(-10 * dt)
+        );
+        const fill = Math.max(0.08, Math.min(1, displayJuicerProgRef.current));
+        juicerBarFillRef.current.scale.set(fill, 1, 1);
+        juicerBarFillRef.current.position.x = -0.25 * (1 - fill);
+        const nextMat = juicerIsProcessing
+          ? STATION_BAR_PROC_MAT
+          : STATION_BAR_READY_MAT;
+        if (juicerBarFillRef.current.material !== nextMat) {
+          juicerBarFillRef.current.material = nextMat;
+        }
+      } else {
+        displayJuicerProgRef.current = 0;
+      }
+    }
+    if (juicerReadyRingRef.current) {
+      juicerReadyRingRef.current.visible = juicerIsReady && !juicerIsProcessing;
+      if (juicerIsReady && !juicerIsProcessing) {
+        const pulse = 1 + Math.sin(t * 4.8) * 0.05;
+        juicerReadyRingRef.current.scale.set(pulse, pulse, 1);
+      }
+    }
+    if (juicerLemonGroupRef.current && juicerIsProcessing) {
+      juicerLemonGroupRef.current.rotation.y += dt * 4.2;
+      juicerLemonGroupRef.current.position.y =
+        (hasElectricJuicer ? 0.68 : 0.56) - squeezePulse * 0.06;
+    }
 
     // Smoothly interpolate translucent pitcher/cylinder juice column (rises on squeeze, drops on pour)
     displayJuiceRatioRef.current = THREE.MathUtils.lerp(
       displayJuiceRatioRef.current,
-      targetJuiceFillRatio,
+      liveJuiceFillRatio,
       1 - Math.exp(-8.5 * dt)
     );
     const smoothRatio = displayJuiceRatioRef.current;
@@ -589,11 +750,11 @@ export function LemonadeKiosk({
     // Industrial Twin Press dual high-speed alternating pistons
     if (twinPistonARef.current && twinPistonBRef.current) {
       const activePhase =
-        squeezeTimerRef.current > 0
+        squeezeTimerRef.current > 0 || juicerIsProcessing
           ? Math.sin(t * 24) * 0.5 + 0.5
           : Math.sin(t * 3.2) * 0.12 + 0.12;
       const activePhaseB =
-        squeezeTimerRef.current > 0
+        squeezeTimerRef.current > 0 || juicerIsProcessing
           ? Math.sin(t * 24 + Math.PI) * 0.5 + 0.5
           : Math.sin(t * 3.2 + Math.PI) * 0.12 + 0.12;
       twinPistonARef.current.position.y = 0.72 - activePhase * 0.18;
@@ -602,7 +763,7 @@ export function LemonadeKiosk({
 
     // Gravity Pipe juice glow pulse when pouring into cups
     if (gravityFlowRef.current) {
-      const pulse = pourTimerRef.current > 0 ? 1.15 : targetJuiceFillRatio > 0.05 ? 0.85 : 0.35;
+      const pulse = pourTimerRef.current > 0 ? 1.15 : liveJuiceFillRatio > 0.05 ? 0.85 : 0.35;
       gravityFlowRef.current.scale.set(pulse, 1, pulse);
     }
 
@@ -637,7 +798,7 @@ export function LemonadeKiosk({
 
   const readyCupSlots = Math.min(
     4,
-    prep.readyCupsOnCounter + Math.floor(prep.pitcherJuiceMl / CUP_JUICE_COST_ML)
+    prep.readyCupsOnCounter + Math.floor(syncedPitcherMl / CUP_JUICE_COST_ML)
   );
 
   return (
@@ -994,8 +1155,8 @@ export function LemonadeKiosk({
           </mesh>
         </group>
 
-        {/* Whole lemons waiting on cutting board */}
-        {Array.from({ length: Math.min(4, prep.boardWholeLemons) }).map((_, i) => (
+        {/* Whole lemons waiting on cutting board (synced across multiplayer) */}
+        {Array.from({ length: Math.min(4, cutterWholeCount) }).map((_, i) => (
           <mesh
             key={`whole-${i}`}
             position={[-0.16 + (i % 2) * 0.2, 0.11, -0.06 + Math.floor(i / 2) * 0.18]}
@@ -1007,17 +1168,47 @@ export function LemonadeKiosk({
           </mesh>
         ))}
 
-        {/* Cut lemon halves if present on board */}
-        {Array.from({ length: Math.min(4, prep.boardCutHalves) }).map((_, i) => (
+        {/* Cut lemon halves ready on board (synced across multiplayer) */}
+        {Array.from({ length: Math.min(4, cutterReadyHalvesCount) }).map((_, i) => (
           <mesh
             key={`cut-${i}`}
-            position={[0.12 - i * 0.1, 0.06, 0.14]}
+            position={[-0.15 + (i % 2) * 0.22, 0.07, -0.04 + Math.floor(i / 2) * 0.18]}
             castShadow
           >
-            <cylinderGeometry args={[0.08, 0.06, 0.06, 12]} />
-            <meshStandardMaterial color="#fef08a" roughness={0.3} />
+            <cylinderGeometry args={[0.085, 0.065, 0.065, 12]} />
+            <meshStandardMaterial
+              color="#fef08a"
+              emissive="#facc15"
+              emissiveIntensity={0.28}
+              roughness={0.3}
+            />
           </mesh>
         ))}
+
+        {/* Green ready glow ring when cut lemons are ready to pick up */}
+        <mesh
+          ref={cutterReadyRingRef}
+          position={[0, 0.032, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          material={STATION_READY_RING_MAT}
+          visible={false}
+        >
+          <ringGeometry args={[0.3, 0.38, 24]} />
+        </mesh>
+
+        {/* Synced 3D Cutter Progress / Ready Bar */}
+        <group ref={cutterBarGroupRef} position={[0, 0.46, 0]} visible={false}>
+          <mesh material={STATION_BAR_BG_MAT}>
+            <boxGeometry args={[0.56, 0.075, 0.03]} />
+          </mesh>
+          <mesh
+            ref={cutterBarFillRef}
+            position={[0, 0, 0.02]}
+            material={STATION_BAR_PROC_MAT}
+          >
+            <boxGeometry args={[0.5, 0.045, 0.02]} />
+          </mesh>
+        </group>
       </group>
 
       {/* === STATION 2: MEASURING PITCHER / JUICER (prominently scaled when machine upgraded) === */}
@@ -1191,6 +1382,63 @@ export function LemonadeKiosk({
             </group>
           </group>
         )}
+
+        {/* Synced Cut Lemons visibly inside/atop the Juicer while squeezing (seen by all players!) */}
+        {juicerActiveLemonCount > 0 && (
+          <group
+            ref={juicerLemonGroupRef}
+            position={[0, hasElectricJuicer ? 0.68 : 0.56, 0]}
+          >
+            {Array.from({ length: Math.min(3, juicerActiveLemonCount) }).map((_, idx) => {
+              const offsetAngle = (idx / Math.min(3, juicerActiveLemonCount)) * Math.PI * 2;
+              const radius = juicerActiveLemonCount > 1 ? 0.075 : 0;
+              return (
+                <mesh
+                  key={`juicing-lemon-${idx}`}
+                  position={[
+                    Math.cos(offsetAngle) * radius,
+                    idx * 0.025,
+                    Math.sin(offsetAngle) * radius,
+                  ]}
+                  castShadow
+                >
+                  <cylinderGeometry args={[0.095, 0.075, 0.075, 12]} />
+                  <meshStandardMaterial
+                    color="#ffe600"
+                    emissive="#facc15"
+                    emissiveIntensity={0.35}
+                    roughness={0.3}
+                  />
+                </mesh>
+              );
+            })}
+          </group>
+        )}
+
+        {/* Green ready ring around juicer base when juice is ready to pour */}
+        <mesh
+          ref={juicerReadyRingRef}
+          position={[0, 0.045, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          material={STATION_READY_RING_MAT}
+          visible={false}
+        >
+          <ringGeometry args={[0.31, 0.39, 24]} />
+        </mesh>
+
+        {/* Synced 3D Juicer Progress / Ready Bar */}
+        <group ref={juicerBarGroupRef} position={[0, 1.02, 0]} visible={false}>
+          <mesh material={STATION_BAR_BG_MAT}>
+            <boxGeometry args={[0.56, 0.075, 0.03]} />
+          </mesh>
+          <mesh
+            ref={juicerBarFillRef}
+            position={[0, 0, 0.02]}
+            material={STATION_BAR_PROC_MAT}
+          >
+            <boxGeometry args={[0.5, 0.045, 0.02]} />
+          </mesh>
+        </group>
       </group>
 
       {/* === STATION 3: READY CUPS STATION (x = 1.25, y = 1.06, z = 1.15) === */}
@@ -1222,7 +1470,7 @@ export function LemonadeKiosk({
 
         {/* Filled vibrant lemonade cups with striped red straw */}
         {Array.from({ length: Math.max(1, readyCupSlots) }).map((_, i) => {
-          const filled = i < readyCupSlots && prep.pitcherJuiceMl >= CUP_JUICE_COST_ML;
+          const filled = i < readyCupSlots && syncedPitcherMl >= CUP_JUICE_COST_ML;
           const cx = 0.02 + (i % 2) * 0.24;
           const cz = -0.1 + Math.floor(i / 2) * 0.24;
           return (

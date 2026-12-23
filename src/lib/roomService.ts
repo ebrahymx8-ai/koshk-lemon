@@ -39,12 +39,18 @@ import type {
   RushHourState,
   ShiftQuestState,
   ShopItemId,
+  SyncedStationOutput,
+  SyncedStationState,
+  SyncedStationStatus,
+  SyncedStationType,
+  SyncedStationsMap,
   TouchScaleSettings,
   VoiceSignalMessage,
   VoiceStatus,
 } from "@/types/game";
 
 const LOCAL_STORAGE_PREFIX = "koshk-lemon-room:";
+const LOCAL_STATIONS_PREFIX = "koshk-lemon-stations:";
 const LOCAL_SAVE_KEY = "koshk-lemon-local-save-v3";
 const LEGACY_LOCAL_SAVE_KEY = "koshk-lemon-local-save-v2";
 const TOUCH_SCALE_STORAGE_KEY = "koshk-lemon-touch-scale-v1";
@@ -52,8 +58,127 @@ const DROP_KEYBIND_STORAGE_KEY = "koshk-lemon-drop-keybind-v1";
 export const DEFAULT_DROP_KEY_CODE = "KeyQ";
 const BROADCAST_CHANNEL_NAME = "koshk-lemon-rooms-v1";
 const PRESENCE_CHANNEL_NAME = "koshk-lemon-presence-v1";
+const STATIONS_CHANNEL_NAME = "koshk-lemon-stations-v1";
 const VOICE_SIGNAL_CHANNEL_NAME = "koshk-lemon-voice-signals-v1";
 const PLAYER_COLORS = ["#ef4444", "#3b82f6", "#10b981"];
+
+export const STATION_IDS = {
+  CUTTER: "main_cutter",
+  JUICER: "main_juicer",
+} as const;
+
+export function createInitialStationsMap(): SyncedStationsMap {
+  return {
+    [STATION_IDS.CUTTER]: {
+      stationId: STATION_IDS.CUTTER,
+      type: "cutter",
+      hasLemon: false,
+      inputCount: 0,
+      chopSteps: 0,
+      juiceMl: 0,
+      progress: 0,
+      status: "idle",
+      outputItem: "none",
+      outputCount: 0,
+      actionNonce: 0,
+      updatedByPlayerId: "",
+      updatedAt: 0,
+    },
+    [STATION_IDS.JUICER]: {
+      stationId: STATION_IDS.JUICER,
+      type: "juicer",
+      hasLemon: false,
+      inputCount: 0,
+      chopSteps: 0,
+      juiceMl: 0,
+      progress: 0,
+      status: "idle",
+      outputItem: "none",
+      outputCount: 0,
+      actionNonce: 0,
+      updatedByPlayerId: "",
+      updatedAt: 0,
+    },
+  };
+}
+
+export function normalizeStationState(
+  raw: Partial<SyncedStationState> | null | undefined,
+  fallbackId: string,
+  fallbackType: SyncedStationType
+): SyncedStationState {
+  const status: SyncedStationStatus =
+    raw?.status === "processing" || raw?.status === "ready" ? raw.status : "idle";
+  const outputItem: SyncedStationOutput =
+    raw?.outputItem === "cut_lemon" || raw?.outputItem === "juice_cup"
+      ? raw.outputItem
+      : "none";
+  const type: SyncedStationType =
+    raw?.type === "cutter" || raw?.type === "juicer" ? raw.type : fallbackType;
+  const inputCount =
+    typeof raw?.inputCount === "number" && Number.isFinite(raw.inputCount)
+      ? Math.max(0, Math.floor(raw.inputCount))
+      : 0;
+  const chopSteps =
+    typeof raw?.chopSteps === "number" && Number.isFinite(raw.chopSteps)
+      ? Math.max(0, Math.floor(raw.chopSteps))
+      : 0;
+  const juiceMl =
+    typeof raw?.juiceMl === "number" && Number.isFinite(raw.juiceMl)
+      ? Math.max(0, Math.round(raw.juiceMl))
+      : 0;
+  const progress =
+    typeof raw?.progress === "number" && Number.isFinite(raw.progress)
+      ? Math.max(0, Math.min(1, Math.round(raw.progress * 1000) / 1000))
+      : 0;
+  const outputCount =
+    typeof raw?.outputCount === "number" && Number.isFinite(raw.outputCount)
+      ? Math.max(0, Math.floor(raw.outputCount))
+      : 0;
+  const actionNonce =
+    typeof raw?.actionNonce === "number" && Number.isFinite(raw.actionNonce)
+      ? Math.max(0, Math.floor(raw.actionNonce))
+      : 0;
+  const updatedAt =
+    typeof raw?.updatedAt === "number" && Number.isFinite(raw.updatedAt)
+      ? Math.max(0, Math.floor(raw.updatedAt))
+      : 0;
+
+  return {
+    stationId:
+      typeof raw?.stationId === "string" && raw.stationId.trim().length > 0
+        ? raw.stationId.trim()
+        : fallbackId,
+    type,
+    hasLemon: Boolean(raw?.hasLemon) || inputCount > 0,
+    inputCount,
+    chopSteps,
+    juiceMl,
+    progress,
+    status,
+    outputItem,
+    outputCount,
+    actionNonce,
+    updatedByPlayerId:
+      typeof raw?.updatedByPlayerId === "string" ? raw.updatedByPlayerId : "",
+    updatedAt,
+  };
+}
+
+export function normalizeStationsMap(
+  raw?: Partial<Record<string, Partial<SyncedStationState>>> | null
+): SyncedStationsMap {
+  const base = createInitialStationsMap();
+  if (!raw || typeof raw !== "object") return base;
+  const result: SyncedStationsMap = { ...base };
+  for (const [key, entry] of Object.entries(raw)) {
+    if (!entry || typeof entry !== "object") continue;
+    const fallbackType: SyncedStationType =
+      key.includes("juicer") || entry.type === "juicer" ? "juicer" : "cutter";
+    result[key] = normalizeStationState(entry, key, fallbackType);
+  }
+  return result;
+}
 
 export const HEARTBEAT_INTERVAL_MS = 12_000;
 export const PLAYER_STALE_TIMEOUT_MS = 90_000;
@@ -709,6 +834,7 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
     ),
     kioskLevel: typeof raw.kioskLevel === "number" ? raw.kioskLevel : 1,
     branches: normalizedBranches,
+    stations: normalizeStationsMap(raw.stations),
     players,
     updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
   };
@@ -774,6 +900,7 @@ export async function createRoom(
     rushHour?: RushHourState;
     ownedKioskSkins?: KioskSkinId[];
     activeKioskSkin?: KioskSkinId;
+    stations?: SyncedStationsMap;
     branches: BranchesMap;
   }
 ): Promise<RoomActionResult> {
@@ -832,6 +959,7 @@ export async function createRoom(
     purchasedGear: normalizePurchasedGear(seedOwned, seedState?.purchasedGear),
     kioskLevel: seedState?.kioskLevel ?? 1,
     branches: seedBranches,
+    stations: normalizeStationsMap(seedState?.stations),
     players: [host],
     updatedAt: now,
   };
@@ -841,6 +969,16 @@ export async function createRoom(
     try {
       const ref = doc(db, "rooms", code);
       await setDoc(ref, stripUndefinedDeep(initialRoom), { merge: true });
+      const seedStations = normalizeStationsMap(seedState?.stations);
+      await Promise.all(
+        Object.values(seedStations).map((st) =>
+          setDoc(
+            doc(db, "rooms", code, "stations", st.stationId),
+            stripUndefinedDeep(st),
+            { merge: true }
+          )
+        )
+      );
       const hostPresenceRef = doc(db, "rooms", code, "presence", cleanPlayerId);
       await setDoc(
         hostPresenceRef,
@@ -1930,6 +2068,156 @@ export function subscribeRoomPresence(
   }
 
   return () => {
+    if (channel) {
+      channel.close();
+    }
+  };
+}
+
+/**
+ * Writes a single prep station (`main_cutter` | `main_juicer`) immediately to
+ * `rooms/{code}/stations/{stationId}` (or localStorage + BroadcastChannel in local mode)
+ * with zero contention against room economy transactions.
+ */
+export async function upsertRoomStation(
+  codeInput: string,
+  mode: "firebase" | "local",
+  station: SyncedStationState
+): Promise<void> {
+  const code = normalizeRoomCode(codeInput);
+  if (!code || !station.stationId) return;
+  const clean = stripUndefinedDeep(
+    normalizeStationState(station, station.stationId, station.type)
+  );
+
+  if (mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      try {
+        const ref = doc(db, "rooms", code, "stations", clean.stationId);
+        await setDoc(ref, clean, { merge: true });
+        return;
+      } catch (err) {
+        console.error("[roomService] upsertRoomStation failed", {
+          roomCode: code,
+          stationId: clean.stationId,
+          err,
+        });
+      }
+    }
+  }
+
+  if (typeof window !== "undefined") {
+    try {
+      const key = `${LOCAL_STATIONS_PREFIX}${code}`;
+      const existingRaw = window.localStorage.getItem(key);
+      const existing = existingRaw
+        ? (JSON.parse(existingRaw) as SyncedStationsMap)
+        : createInitialStationsMap();
+      const nextMap: SyncedStationsMap = {
+        ...existing,
+        [clean.stationId]: clean,
+      };
+      window.localStorage.setItem(key, JSON.stringify(nextMap));
+      if ("BroadcastChannel" in window) {
+        const channel = new BroadcastChannel(STATIONS_CHANNEL_NAME);
+        channel.postMessage({ type: "station-update", code, station: clean });
+        channel.close();
+      }
+    } catch {
+      // Ignore storage/broadcast errors in private mode
+    }
+  }
+}
+
+/**
+ * Subscribes in real time to `rooms/{code}/stations` so all room clients immediately
+ * see lemon placement, chopping/juicing progress, ready output, and station clearing.
+ */
+export function subscribeRoomStations(
+  codeInput: string,
+  mode: "firebase" | "local",
+  onStationUpdate: (station: SyncedStationState) => void
+): () => void {
+  const code = normalizeRoomCode(codeInput);
+  if (!code) return () => {};
+
+  if (mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      const col = collection(db, "rooms", code, "stations");
+      const unsub: Unsubscribe = onSnapshot(
+        col,
+        (snapshot) => {
+          snapshot.docChanges().forEach((change) => {
+            if (change.type === "added" || change.type === "modified") {
+              const raw = change.doc.data() as Partial<SyncedStationState>;
+              const fallbackId = change.doc.id;
+              const fallbackType: SyncedStationType =
+                fallbackId.includes("juicer") || raw.type === "juicer"
+                  ? "juicer"
+                  : "cutter";
+              onStationUpdate(normalizeStationState(raw, fallbackId, fallbackType));
+            }
+          });
+        },
+        (err) => {
+          console.error("[roomService] subscribeRoomStations error", { code, err });
+        }
+      );
+      return unsub;
+    }
+  }
+
+  const key = `${LOCAL_STATIONS_PREFIX}${code}`;
+  if (typeof window !== "undefined") {
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (raw) {
+        const parsed = normalizeStationsMap(
+          JSON.parse(raw) as Partial<Record<string, Partial<SyncedStationState>>>
+        );
+        Object.values(parsed).forEach((st) => onStationUpdate(st));
+      }
+    } catch {
+      // Ignore malformed cache
+    }
+  }
+
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key === key && event.newValue) {
+      try {
+        const parsed = normalizeStationsMap(
+          JSON.parse(event.newValue) as Partial<Record<string, Partial<SyncedStationState>>>
+        );
+        Object.values(parsed).forEach((st) => onStationUpdate(st));
+      } catch {
+        // Ignore malformed payload
+      }
+    }
+  };
+
+  let channel: BroadcastChannel | null = null;
+  if (typeof window !== "undefined") {
+    window.addEventListener("storage", handleStorage);
+    if ("BroadcastChannel" in window) {
+      channel = new BroadcastChannel(STATIONS_CHANNEL_NAME);
+      channel.onmessage = (evt: MessageEvent) => {
+        if (evt.data?.type === "station-update" && evt.data?.code === code) {
+          const st = evt.data.station as Partial<SyncedStationState>;
+          const fallbackId = st.stationId ?? STATION_IDS.CUTTER;
+          const fallbackType: SyncedStationType =
+            fallbackId.includes("juicer") || st.type === "juicer" ? "juicer" : "cutter";
+          onStationUpdate(normalizeStationState(st, fallbackId, fallbackType));
+        }
+      };
+    }
+  }
+
+  return () => {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("storage", handleStorage);
+    }
     if (channel) {
       channel.close();
     }

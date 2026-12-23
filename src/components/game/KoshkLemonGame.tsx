@@ -38,10 +38,12 @@ import {
 import {
   DEFAULT_DROP_KEY_CODE,
   HEARTBEAT_INTERVAL_MS,
+  STATION_IDS,
   applyRoomEconomyTransaction,
   clampIconScale,
   clearLocalSave,
   connectRoomListener,
+  createInitialStationsMap,
   createLocalPlayerId,
   createRoom,
   formatKeyCodeLabel,
@@ -57,9 +59,11 @@ import {
   sendPlayerHeartbeat,
   signalImmediateExit,
   subscribeRoomPresence,
+  subscribeRoomStations,
   subscribeToRoom,
   syncRoomProgress,
   updatePlayerPresence,
+  upsertRoomStation,
   writeDropKeyCode,
   writeLocalSave,
   writeTouchScaleSettings,
@@ -117,6 +121,8 @@ import type {
   RushHourState,
   ShiftQuestState,
   ShopItemId,
+  SyncedStationState,
+  SyncedStationsMap,
   VoiceStatus,
 } from "@/types/game";
 
@@ -214,6 +220,21 @@ function getDroppedItemLabel(item: DroppedItem): string {
   }
 }
 
+function derivePrepFromStations(map: SyncedStationsMap): PrepStationState {
+  const cutter = map[STATION_IDS.CUTTER];
+  const juicer = map[STATION_IDS.JUICER];
+  return {
+    boardWholeLemons: cutter?.status === "processing" ? cutter.inputCount : 0,
+    boardChopProgress: cutter?.status === "processing" ? cutter.chopSteps : 0,
+    boardCutHalves:
+      cutter?.status === "ready" && cutter.outputItem === "cut_lemon"
+        ? cutter.outputCount
+        : 0,
+    pitcherJuiceMl: juicer ? juicer.juiceMl : 0,
+    readyCupsOnCounter: 0,
+  };
+}
+
 export function KoshkLemonGame() {
   // Economy & progression (starts at 0 SAR with manual tools only; saved locally once played)
   const [balance, setBalance] = useState<number>(0);
@@ -259,6 +280,15 @@ export function KoshkLemonGame() {
     pitcherJuiceMl: 0,
     readyCupsOnCounter: 0,
   });
+  const [stations, setStations] = useState<SyncedStationsMap>(() =>
+    createInitialStationsMap()
+  );
+  const stationsRef = useRef<SyncedStationsMap>(createInitialStationsMap());
+  const stationGuardRef = useRef<
+    Record<string, { updatedAt: number; lockUntil: number }>
+  >({});
+  const juicerTimersRef = useRef<number[]>([]);
+  const flushPresenceNowRef = useRef<(() => void) | null>(null);
 
   // Customers & animations
   const [customers, setCustomers] = useState<CustomerOrderInfo[]>(INITIAL_CUSTOMERS);
@@ -548,12 +578,123 @@ export function KoshkLemonGame() {
     }
   }, []);
 
-  // Ensure microphone stream is released on component unmount
+  // Ensure microphone stream and juicer timers are released on component unmount
   useEffect(() => {
     return () => {
       stopLocalMicStream();
+      for (const tid of juicerTimersRef.current) {
+        window.clearTimeout(tid);
+      }
+      juicerTimersRef.current = [];
     };
   }, [stopLocalMicStream]);
+
+  // Apply an incoming Firestore/BroadcastChannel station snapshot with stale & local-lock guards
+  const applyIncomingStation = useCallback(
+    (incoming: SyncedStationState) => {
+      const stationId = incoming.stationId;
+      if (!stationId) return;
+      const curr = stationsRef.current[stationId];
+      // Ignore stale/out-of-order snapshots with older updatedAt
+      if (curr && incoming.updatedAt > 0 && incoming.updatedAt < curr.updatedAt) {
+        return;
+      }
+      // Guard against own-client echo overwriting an in-flight local optimistic update
+      const myId = getPlayerId();
+      const guard = stationGuardRef.current[stationId];
+      if (
+        guard &&
+        Date.now() < guard.lockUntil &&
+        incoming.updatedByPlayerId === myId &&
+        incoming.updatedAt <= guard.updatedAt
+      ) {
+        return;
+      }
+      // Skip identical no-op updates to prevent unnecessary React re-renders
+      if (
+        curr &&
+        curr.updatedAt === incoming.updatedAt &&
+        curr.status === incoming.status &&
+        curr.progress === incoming.progress &&
+        curr.inputCount === incoming.inputCount &&
+        curr.outputCount === incoming.outputCount &&
+        curr.chopSteps === incoming.chopSteps &&
+        curr.juiceMl === incoming.juiceMl &&
+        curr.actionNonce === incoming.actionNonce
+      ) {
+        return;
+      }
+
+      const nextMap: SyncedStationsMap = {
+        ...stationsRef.current,
+        [stationId]: incoming,
+      };
+      stationsRef.current = nextMap;
+      const nextPrep = derivePrepFromStations(nextMap);
+      prepRef.current = nextPrep;
+      setStations(nextMap);
+      setPrep(nextPrep);
+    },
+    [getPlayerId]
+  );
+
+  // Immediately update local station ref/state AND push to Firestore `rooms/{code}/stations/{stationId}`
+  const commitStationUpdate = useCallback(
+    (
+      stationId: string,
+      updater: (prev: SyncedStationState) => Partial<SyncedStationState>
+    ): SyncedStationState => {
+      const fallbackType = stationId.includes("juicer") ? "juicer" : "cutter";
+      const prev =
+        stationsRef.current[stationId] ??
+        createInitialStationsMap()[stationId] ?? {
+          stationId,
+          type: fallbackType,
+          hasLemon: false,
+          inputCount: 0,
+          chopSteps: 0,
+          juiceMl: 0,
+          progress: 0,
+          status: "idle" as const,
+          outputItem: "none" as const,
+          outputCount: 0,
+          actionNonce: 0,
+          updatedByPlayerId: "",
+          updatedAt: 0,
+        };
+      const updatedAt = Math.max(Date.now(), (prev.updatedAt || 0) + 1);
+      const patch = updater(prev);
+      const nextStation: SyncedStationState = {
+        ...prev,
+        ...patch,
+        stationId,
+        type: prev.type,
+        updatedByPlayerId: getPlayerId(),
+        updatedAt,
+      };
+
+      stationGuardRef.current[stationId] = {
+        updatedAt,
+        lockUntil: Date.now() + 750,
+      };
+      const nextMap: SyncedStationsMap = {
+        ...stationsRef.current,
+        [stationId]: nextStation,
+      };
+      stationsRef.current = nextMap;
+      const nextPrep = derivePrepFromStations(nextMap);
+      prepRef.current = nextPrep;
+      setStations(nextMap);
+      setPrep(nextPrep);
+
+      const currentRoom = roomRef.current;
+      if (currentRoom && !currentRoom.closed) {
+        void upsertRoomStation(currentRoom.code, currentRoom.mode, nextStation);
+      }
+      return nextStation;
+    },
+    [getPlayerId]
+  );
 
   const forceExitRoom = useCallback(
     (notice: RoomExitNotice) => {
@@ -792,6 +933,19 @@ export function KoshkLemonGame() {
     voiceManagerRef.current?.setMicMuted(micMuted);
   }, [micMuted]);
 
+  // Subscribe to real-time synced prep stations (`rooms/{code}/stations`)
+  useEffect(() => {
+    if (!room?.code) return;
+    const unsubscribe = subscribeRoomStations(
+      room.code,
+      room.mode,
+      applyIncomingStation
+    );
+    return () => {
+      unsubscribe();
+    };
+  }, [room?.code, room?.mode, applyIncomingStation]);
+
   // Subscribe to lightweight remote player presence channel (stored in ref -> zero movement re-renders)
   useEffect(() => {
     const presenceMap = remotePresenceRef.current;
@@ -964,9 +1118,13 @@ export function KoshkLemonGame() {
       });
     };
 
+    flushPresenceNowRef.current = () => sendIfNeeded(true);
     sendIfNeeded(true);
     const timer = window.setInterval(() => sendIfNeeded(false), 75);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      flushPresenceNowRef.current = null;
+    };
   }, [room?.code, room?.mode, localPlayerId, micMuted]);
 
   // Real-time 3D distance, proximity volume & live diagnostics (muted, speaking, connectionState, audioBlocked)
@@ -1712,18 +1870,32 @@ export function KoshkLemonGame() {
       }
 
       case "cutting_board": {
-        if (prep.boardWholeLemons > 0) {
+        const cutter = stations[STATION_IDS.CUTTER];
+        if (cutter?.status === "ready" && cutter.outputCount > 0) {
+          const canCollect =
+            heldItem.type === "none" ||
+            (heldItem.type === "cut_lemon" && heldItem.count < carryLimit);
           return {
             station: "cutting_board",
-            label: `تقطيع الليمون (${prep.boardChopProgress}/${chopsRequired})`,
-            sublabel: `يوجد ${prep.boardWholeLemons} ليمونة على اللوح`,
+            label: `أخذ الليمون المقطّع الجاهز (${cutter.outputCount}) 🍋`,
+            sublabel: canCollect
+              ? "اضغط E للسحب والتوجه للعصّارة"
+              : "أفرغ يدك أولاً لأخذ الليمون المقطّع",
+            canInteract: canCollect,
+          };
+        }
+        if (cutter?.status === "processing" && cutter.inputCount > 0) {
+          return {
+            station: "cutting_board",
+            label: `تقطيع الليمون (${cutter.chopSteps}/${chopsRequired})`,
+            sublabel: `يوجد ${cutter.inputCount} ليمونة على القطّاعة`,
             canInteract: true,
           };
         }
         if (heldItem.type === "whole_lemon" && heldItem.count > 0) {
           return {
             station: "cutting_board",
-            label: "وضع الليمون على لوح التقطيع",
+            label: "وضع الليمون على القطّاعة",
             sublabel: `معك ${heldItem.count} ليمونة جاهزة للوضع`,
             canInteract: true,
           };
@@ -1737,8 +1909,18 @@ export function KoshkLemonGame() {
       }
 
       case "juicer": {
+        const juicer = stations[STATION_IDS.JUICER];
+        const liveJuiceMl = juicer ? juicer.juiceMl : prep.pitcherJuiceMl;
+        if (juicer?.status === "processing") {
+          return {
+            station: "juicer",
+            label: `جاري العصر... (${Math.round(juicer.progress * 100)}%)`,
+            sublabel: `يُعصر ${Math.max(1, juicer.inputCount)} ليمون داخل العصّارة`,
+            canInteract: false,
+          };
+        }
         if (heldItem.type === "cut_lemon" && heldItem.count > 0) {
-          if (prep.pitcherJuiceMl >= maxPitcherMl) {
+          if (liveJuiceMl >= maxPitcherMl) {
             return {
               station: "juicer",
               label: "وعاء العصير ممتلئ!",
@@ -1748,23 +1930,25 @@ export function KoshkLemonGame() {
           }
           return {
             station: "juicer",
-            label: "عصر الليمون في الوعاء",
-            sublabel: `+${juicePerLemonMl} مل عصير • الوعاء: ${prep.pitcherJuiceMl}/${maxPitcherMl} مل`,
+            label: "وضع الليمون وعصره في العصّارة",
+            sublabel: `+${juicePerLemonMl} مل عصير • الوعاء: ${liveJuiceMl}/${maxPitcherMl} مل`,
             canInteract: true,
           };
         }
         return {
           station: "juicer",
-          label: `وعاء القياس والعصر (${prep.pitcherJuiceMl}/${maxPitcherMl} مل)`,
+          label: `وعاء القياس والعصر (${liveJuiceMl}/${maxPitcherMl} مل)`,
           sublabel:
-            prep.pitcherJuiceMl >= CUP_JUICE_COST_ML
+            liveJuiceMl >= CUP_JUICE_COST_ML
               ? "العصير جاهز — توجه إلى الأكواب للصب"
-              : "قطّع الليمون على اللوح ثم اعصره هنا",
+              : "قطّع الليمون على القطّاعة ثم اعصره هنا",
           canInteract: false,
         };
       }
 
       case "cups_station": {
+        const juicer = stations[STATION_IDS.JUICER];
+        const liveJuiceMl = juicer ? juicer.juiceMl : prep.pitcherJuiceMl;
         if (heldItem.type === "lemonade_cup") {
           return {
             station: "cups_station",
@@ -1781,11 +1965,11 @@ export function KoshkLemonGame() {
             canInteract: false,
           };
         }
-        if (prep.pitcherJuiceMl >= CUP_JUICE_COST_ML) {
+        if (liveJuiceMl >= CUP_JUICE_COST_ML) {
           return {
             station: "cups_station",
             label: "صب عصير الليمون في كوب جاهز",
-            sublabel: `متبقي بالوعاء ${prep.pitcherJuiceMl} مل • قيمة البيع ${effectiveCupSellPrice} ريال`,
+            sublabel: `متبقي بالوعاء ${liveJuiceMl} مل • قيمة البيع ${effectiveCupSellPrice} ريال`,
             canInteract: true,
           };
         }
@@ -1928,6 +2112,7 @@ export function KoshkLemonGame() {
     heldItem,
     carryLimit,
     prep,
+    stations,
     chopsRequired,
     maxPitcherMl,
     juicePerLemonMl,
@@ -2051,36 +2236,101 @@ export function KoshkLemonGame() {
       }
 
       case "cutting_board": {
-        if (prep.boardWholeLemons === 0 && heldItem.type === "whole_lemon") {
-          const placed = heldItem.count;
-          setHeldItem({ type: "none", count: 0 });
-          setPrep((prev) => ({
-            ...prev,
-            boardWholeLemons: placed,
-            boardChopProgress: 0,
-          }));
+        const cutter = stationsRef.current[STATION_IDS.CUTTER];
+
+        // 1. Collect ready cut lemon halves from the synced cutting board & clear station immediately
+        if (cutter?.status === "ready" && cutter.outputCount > 0) {
+          const alreadyCut = heldItem.type === "cut_lemon" ? heldItem.count : 0;
+          if (heldItem.type !== "none" && heldItem.type !== "cut_lemon") return;
+          const take = Math.min(Math.max(0, carryLimit - alreadyCut), cutter.outputCount);
+          if (take <= 0) return;
+
+          const nextHeld: HeldItem = { type: "cut_lemon", count: alreadyCut + take };
+          setHeldItem(nextHeld);
+          heldSyncRef.current = { ...heldSyncRef.current, heldItem: nextHeld };
+          flushPresenceNowRef.current?.();
+
+          const remainingReady = cutter.outputCount - take;
+          commitStationUpdate(STATION_IDS.CUTTER, (prev) =>
+            remainingReady > 0
+              ? {
+                  status: "ready",
+                  hasLemon: false,
+                  inputCount: 0,
+                  progress: 1,
+                  outputItem: "cut_lemon",
+                  outputCount: remainingReady,
+                  actionNonce: prev.actionNonce + 1,
+                }
+              : {
+                  status: "idle",
+                  hasLemon: false,
+                  inputCount: 0,
+                  chopSteps: 0,
+                  progress: 0,
+                  outputItem: "none",
+                  outputCount: 0,
+                  actionNonce: prev.actionNonce + 1,
+                }
+          );
+          setPickAnimNonce((n) => n + 1);
           playGameSound("pick", muted);
-          pushToast("تم وضع الليمون على اللوح — اضغط مجدداً للتقطيع!", "info");
+          pushToast(`🍋 أخذت ${take} ليمون مقطّع — اعصره الآن في العصّارة`, "lemon");
           return;
         }
 
-        if (prep.boardWholeLemons > 0) {
+        // 2. Place whole lemons onto idle cutter: empty handSocket & write Firestore IMMEDIATELY
+        if ((!cutter || cutter.status === "idle") && heldItem.type === "whole_lemon" && heldItem.count > 0) {
+          const placed = heldItem.count;
+          const emptyHand: HeldItem = { type: "none", count: 0 };
+          setHeldItem(emptyHand);
+          heldSyncRef.current = { ...heldSyncRef.current, heldItem: emptyHand };
+          flushPresenceNowRef.current?.();
+
+          commitStationUpdate(STATION_IDS.CUTTER, (prev) => ({
+            status: "processing",
+            hasLemon: true,
+            inputCount: placed,
+            chopSteps: 0,
+            progress: 0,
+            outputItem: "none",
+            outputCount: 0,
+            actionNonce: prev.actionNonce + 1,
+          }));
+          playGameSound("pick", muted);
+          pushToast("تم وضع الليمون على القطّاعة — اضغط مجدداً للتقطيع!", "info");
+          return;
+        }
+
+        // 3. Chop lemons on processing cutter: sync progress & transition to `ready` on final chop
+        if (cutter?.status === "processing" && cutter.inputCount > 0) {
           setChopAnimNonce((n) => n + 1);
           playGameSound("chop", muted);
-          const nextProgress = prep.boardChopProgress + 1;
-          if (nextProgress >= chopsRequired) {
-            const cutBatch = prep.boardWholeLemons;
-            setPrep((prev) => ({
-              ...prev,
-              boardWholeLemons: 0,
-              boardChopProgress: 0,
+          const nextSteps = cutter.chopSteps + 1;
+          if (nextSteps >= chopsRequired) {
+            const cutBatch = cutter.inputCount;
+            commitStationUpdate(STATION_IDS.CUTTER, (prev) => ({
+              status: "ready",
+              hasLemon: false,
+              inputCount: 0,
+              chopSteps: chopsRequired,
+              progress: 1,
+              outputItem: "cut_lemon",
+              outputCount: cutBatch,
+              actionNonce: prev.actionNonce + 1,
             }));
-            setHeldItem({ type: "cut_lemon", count: cutBatch });
-            pushToast("🔪 تم التقطيع! اعصره الآن في الوعاء", "lemon");
+            pushToast("🔪 الليمون المقطّع جاهز! اضغط E لأخذه من القطّاعة", "lemon");
           } else {
-            setPrep((prev) => ({
-              ...prev,
-              boardChopProgress: nextProgress,
+            const nextProg = Math.min(0.95, nextSteps / Math.max(1, chopsRequired));
+            commitStationUpdate(STATION_IDS.CUTTER, (prev) => ({
+              status: "processing",
+              hasLemon: true,
+              inputCount: prev.inputCount,
+              chopSteps: nextSteps,
+              progress: nextProg,
+              outputItem: "none",
+              outputCount: 0,
+              actionNonce: prev.actionNonce + 1,
             }));
           }
         }
@@ -2088,39 +2338,111 @@ export function KoshkLemonGame() {
       }
 
       case "juicer": {
+        const juicer = stationsRef.current[STATION_IDS.JUICER];
+        if (juicer?.status === "processing") return;
         if (heldItem.type !== "cut_lemon" || heldItem.count <= 0) return;
+        if ((juicer?.juiceMl ?? 0) >= maxPitcherMl) return;
+
         // Batch size strictly follows owned juicer tier (1 by default until upgraded via purchase)
         const batch = Math.min(heldItem.count, juicerBatchSize);
         const addedJuice = batch * juicePerLemonMl;
-        const nextJuice = Math.min(maxPitcherMl, prep.pitcherJuiceMl + addedJuice);
         const remainingCut = heldItem.count - batch;
-        setPrep((prev) => ({
-          ...prev,
-          pitcherJuiceMl: nextJuice,
-        }));
-        setHeldItem(
+        const nextHeld: HeldItem =
           remainingCut > 0
             ? { type: "cut_lemon", count: remainingCut }
-            : { type: "none", count: 0 }
-        );
+            : { type: "none", count: 0 };
+
+        // Immediately clear handSocket & flush player presence before juicing finishes
+        setHeldItem(nextHeld);
+        heldSyncRef.current = { ...heldSyncRef.current, heldItem: nextHeld };
+        flushPresenceNowRef.current?.();
+
+        // Immediately write `processing` + `hasLemon: true` to Firestore so Player 2 sees lemon enter juicer!
+        commitStationUpdate(STATION_IDS.JUICER, (prev) => ({
+          status: "processing",
+          hasLemon: true,
+          inputCount: batch,
+          progress: 0.18,
+          actionNonce: prev.actionNonce + 1,
+        }));
         setSqueezeAnimNonce((n) => n + 1);
         playGameSound("squeeze", muted);
         pushToast(
           batch > 1
-            ? `🫗 كبس ${batch} حبات دفعة واحدة (+${addedJuice} مل عصير)`
-            : `🫗 تم العصر (+${addedJuice} مل عصير طازج)`,
+            ? `🫗 جاري كبس ${batch} ليمونات داخل العصّارة...`
+            : "🫗 جاري عصر الليمون داخل العصّارة...",
           "lemon"
         );
+
+        const totalMs = juicerBatchSize > 1 ? 520 : 760;
+        const midTimer = window.setTimeout(() => {
+          const currJ = stationsRef.current[STATION_IDS.JUICER];
+          if (currJ?.status !== "processing") return;
+          commitStationUpdate(STATION_IDS.JUICER, (prev) => ({
+            status: "processing",
+            hasLemon: true,
+            inputCount: prev.inputCount,
+            progress: 0.62,
+          }));
+        }, Math.round(totalMs * 0.45));
+
+        const doneTimer = window.setTimeout(() => {
+          const finished = commitStationUpdate(STATION_IDS.JUICER, (prev) => {
+            const nextJuice = Math.min(maxPitcherMl, prev.juiceMl + addedJuice);
+            const cupsAvail = Math.floor(nextJuice / CUP_JUICE_COST_ML);
+            return {
+              status: nextJuice >= CUP_JUICE_COST_ML ? "ready" : "idle",
+              hasLemon: false,
+              inputCount: 0,
+              juiceMl: nextJuice,
+              progress: nextJuice >= CUP_JUICE_COST_ML ? 1 : 0,
+              outputItem: nextJuice >= CUP_JUICE_COST_ML ? "juice_cup" : "none",
+              outputCount: cupsAvail,
+              actionNonce: prev.actionNonce + 1,
+            };
+          });
+          setSqueezeAnimNonce((n) => n + 1);
+          pushToast(
+            `✅ العصير جاهز! (+${addedJuice} مل • الوعاء ${finished.juiceMl}/${maxPitcherMl} مل)`,
+            "gold"
+          );
+        }, totalMs);
+
+        juicerTimersRef.current.push(midTimer, doneTimer);
         break;
       }
 
       case "cups_station": {
-        if (prep.pitcherJuiceMl < CUP_JUICE_COST_ML) return;
-        setPrep((prev) => ({
-          ...prev,
-          pitcherJuiceMl: Math.max(0, prev.pitcherJuiceMl - CUP_JUICE_COST_ML),
-        }));
-        setHeldItem({ type: "lemonade_cup", count: 1, addons: [] });
+        const juicer = stationsRef.current[STATION_IDS.JUICER];
+        const liveJuiceMl = juicer ? juicer.juiceMl : prep.pitcherJuiceMl;
+        if (liveJuiceMl < CUP_JUICE_COST_ML) return;
+
+        commitStationUpdate(STATION_IDS.JUICER, (prev) => {
+          const nextJuice = Math.max(0, prev.juiceMl - CUP_JUICE_COST_ML);
+          const cupsAvail = Math.floor(nextJuice / CUP_JUICE_COST_ML);
+          const stillProcessing = prev.status === "processing";
+          return {
+            juiceMl: nextJuice,
+            status: stillProcessing
+              ? "processing"
+              : nextJuice >= CUP_JUICE_COST_ML
+                ? "ready"
+                : "idle",
+            progress: stillProcessing
+              ? prev.progress
+              : nextJuice >= CUP_JUICE_COST_ML
+                ? Math.min(1, nextJuice / Math.max(100, maxPitcherMl))
+                : 0,
+            outputItem: nextJuice >= CUP_JUICE_COST_ML ? "juice_cup" : "none",
+            outputCount: cupsAvail,
+            actionNonce: prev.actionNonce + 1,
+          };
+        });
+
+        const cupHeld: HeldItem = { type: "lemonade_cup", count: 1, addons: [] };
+        setHeldItem(cupHeld);
+        heldSyncRef.current = { ...heldSyncRef.current, heldItem: cupHeld };
+        flushPresenceNowRef.current?.();
         setPourAnimNonce((n) => n + 1);
         playGameSound("pour", muted);
         pushToast("🥤 كوب جاهز! توجه لطاولة الإضافات أو (1-4) ثم سلّمه", "lemon");
@@ -2403,6 +2725,7 @@ export function KoshkLemonGame() {
     seatingLevel,
     effectiveCupSellPrice,
     handleToggleCupAddon,
+    commitStationUpdate,
     syncIfInRoom,
     commitEconomyTransaction,
   ]);
@@ -2715,6 +3038,13 @@ export function KoshkLemonGame() {
     setRoundSummary(null);
     roundStartedAtRef.current = Date.now();
     setCustomers(INITIAL_CUSTOMERS);
+    for (const tid of juicerTimersRef.current) {
+      window.clearTimeout(tid);
+    }
+    juicerTimersRef.current = [];
+    const freshStations = createInitialStationsMap();
+    stationsRef.current = freshStations;
+    setStations(freshStations);
     setPrep({
       boardWholeLemons: 0,
       boardChopProgress: 0,
@@ -2722,6 +3052,16 @@ export function KoshkLemonGame() {
       pitcherJuiceMl: 0,
       readyCupsOnCounter: 0,
     });
+    const activeResetRoom = roomRef.current;
+    if (activeResetRoom && !activeResetRoom.closed) {
+      Object.values(freshStations).forEach((st) => {
+        void upsertRoomStation(activeResetRoom.code, activeResetRoom.mode, {
+          ...st,
+          updatedByPlayerId: getPlayerId(),
+          updatedAt: Date.now(),
+        });
+      });
+    }
     syncIfInRoom({
       sharedBalance: 0,
       cupsServed: 0,
@@ -2742,7 +3082,7 @@ export function KoshkLemonGame() {
       branches: freshBranches,
     });
     pushToast("🔄 تمت إعادة الضبط إلى البداية (0 ريال)", "info");
-  }, [pushToast, syncIfInRoom]);
+  }, [getPlayerId, pushToast, syncIfInRoom]);
 
   // Room handlers (attach & confirm live onSnapshot listener BEFORE declaring join/create success)
   const handleCreateRoom = useCallback(async (): Promise<string | null> => {
@@ -2764,6 +3104,7 @@ export function KoshkLemonGame() {
       rushHour,
       ownedKioskSkins,
       activeKioskSkin,
+      stations: stationsRef.current,
       branches,
     });
     if (!res.ok || !res.room) {
@@ -2859,10 +3200,13 @@ export function KoshkLemonGame() {
       setOwnedKioskSkins(liveRoom.ownedKioskSkins);
       setActiveKioskSkin(liveRoom.activeKioskSkin);
       setBranches(liveRoom.branches);
+      if (liveRoom.stations) {
+        Object.values(liveRoom.stations).forEach((st) => applyIncomingStation(st));
+      }
       pushToast(`👥 انضممت إلى الغرفة #${liveRoom.code}`, "info");
       return null;
     },
-    [getPlayerId, playerName, pushToast]
+    [getPlayerId, playerName, pushToast, applyIncomingStation]
   );
 
   const handleLeaveRoom = useCallback(async () => {
@@ -2987,6 +3331,8 @@ export function KoshkLemonGame() {
         pickBurstNonce={pickBurstNonce}
         pickBurstCount={pickBurstCount}
         prep={prep}
+        stations={stations}
+        stationsRef={stationsRef}
         maxPitcherMl={maxPitcherMl}
         kioskLevel={kioskLevel}
         activeKioskSkin={activeKioskSkin}

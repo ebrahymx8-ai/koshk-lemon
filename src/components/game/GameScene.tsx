@@ -34,6 +34,7 @@ import type {
   PurchasedGearMap,
   RoomPlayer,
   ShopItemId,
+  SyncedStationsMap,
 } from "@/types/game";
 
 interface GameSceneProps {
@@ -41,6 +42,8 @@ interface GameSceneProps {
   pickBurstNonce: number;
   pickBurstCount: number;
   prep: PrepStationState;
+  stations: SyncedStationsMap;
+  stationsRef: React.MutableRefObject<SyncedStationsMap>;
   maxPitcherMl: number;
   kioskLevel: number;
   activeKioskSkin: KioskSkinId;
@@ -90,6 +93,8 @@ export function GameScene({
   pickBurstNonce,
   pickBurstCount,
   prep,
+  stations,
+  stationsRef,
   maxPitcherMl,
   kioskLevel,
   activeKioskSkin,
@@ -152,6 +157,8 @@ export function GameScene({
           pickBurstNonce={pickBurstNonce}
           pickBurstCount={pickBurstCount}
           prep={prep}
+          stations={stations}
+          stationsRef={stationsRef}
           maxPitcherMl={maxPitcherMl}
           kioskLevel={kioskLevel}
           activeKioskSkin={activeKioskSkin}

@@ -233,6 +233,28 @@ export interface PrepStationState {
   readyCupsOnCounter: number;
 }
 
+export type SyncedStationType = "cutter" | "juicer";
+export type SyncedStationStatus = "idle" | "processing" | "ready";
+export type SyncedStationOutput = "none" | "cut_lemon" | "juice_cup";
+
+export interface SyncedStationState {
+  stationId: string;
+  type: SyncedStationType;
+  hasLemon: boolean;
+  inputCount: number;
+  chopSteps: number;
+  juiceMl: number;
+  progress: number; // 0..1
+  status: SyncedStationStatus;
+  outputItem: SyncedStationOutput;
+  outputCount: number;
+  actionNonce: number;
+  updatedByPlayerId: string;
+  updatedAt: number;
+}
+
+export type SyncedStationsMap = Record<string, SyncedStationState>;
+
 export interface RoomPlayer {
   id: string;
   name: string;
@@ -310,6 +332,7 @@ export interface RoomState {
   purchasedGear: PurchasedGearMap;
   kioskLevel: number;
   branches: BranchesMap;
+  stations?: SyncedStationsMap;
   players: RoomPlayer[];
   updatedAt: number;
 }
