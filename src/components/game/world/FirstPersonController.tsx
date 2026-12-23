@@ -34,6 +34,10 @@ interface FirstPersonControllerProps {
   moveSpeed: number;
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   dropPosRef: React.MutableRefObject<[number, number, number]>;
+  playerPoseRef: React.MutableRefObject<{
+    position: [number, number, number];
+    rotationY: number;
+  }>;
   onAimChange: (hit: RawAimHit | null) => void;
   onPointerLockChange?: (locked: boolean) => void;
   onTriggerInteract: () => void;
@@ -75,6 +79,7 @@ export function FirstPersonController({
   moveSpeed,
   mobileInputRef,
   dropPosRef,
+  playerPoseRef,
   onAimChange,
   onPointerLockChange,
   onTriggerInteract,
@@ -226,6 +231,12 @@ export function FirstPersonController({
 
     // Crosshair target detection (ray-angle + proximity)
     cam.getWorldDirection(camDir.current);
+
+    // Publish live 3D player position & yaw for proximity voice chat and presence sync
+    playerPoseRef.current.position[0] = cam.position.x;
+    playerPoseRef.current.position[1] = cam.position.y;
+    playerPoseRef.current.position[2] = cam.position.z;
+    playerPoseRef.current.rotationY = Math.atan2(camDir.current.x, camDir.current.z);
 
     // Track ground drop coordinate ~1.15m directly in front of player for Q/G or mobile Drop
     forwardVec.current.set(camDir.current.x, 0, camDir.current.z);

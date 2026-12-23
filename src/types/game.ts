@@ -126,6 +126,38 @@ export interface RoomPlayer {
   name: string;
   color: string;
   joinedAt: number;
+  position?: [number, number, number];
+  rotationY?: number;
+  micMuted?: boolean;
+  lastSeen?: number;
+}
+
+export type VoiceStatus =
+  | "idle"
+  | "connecting"
+  | "active"
+  | "denied"
+  | "unavailable";
+
+export interface NearbyVoicePeer {
+  playerId: string;
+  name: string;
+  color: string;
+  distance: number;
+  gain: number; // 0..1
+  audible: boolean;
+  micMuted: boolean;
+  connected: boolean;
+}
+
+export interface VoiceSignalMessage {
+  id: string;
+  from: string;
+  to: string;
+  kind: "offer" | "answer" | "ice" | "hangup";
+  sdp?: RTCSessionDescriptionInit;
+  candidate?: RTCIceCandidateInit;
+  createdAt: number;
 }
 
 export interface RoomState {

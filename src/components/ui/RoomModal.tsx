@@ -3,24 +3,70 @@
 import { useState } from "react";
 import { isFirebaseConfigured } from "@/lib/firebase";
 import { MAX_ROOM_PLAYERS } from "@/lib/shopCatalog";
-import type { RoomState } from "@/types/game";
+import type { NearbyVoicePeer, RoomState, VoiceStatus } from "@/types/game";
 
 interface RoomModalProps {
   open: boolean;
   room: RoomState | null;
+  localPlayerId: string;
   playerName: string;
+  micMuted: boolean;
+  voiceStatus: VoiceStatus;
+  proximityRange: number;
+  loopbackTest: boolean;
+  nearbyVoicePeers: NearbyVoicePeer[];
   onPlayerNameChange: (name: string) => void;
+  onToggleMicMute: () => void;
+  onRetryMic: () => void;
+  onProximityRangeChange: (range: number) => void;
+  onToggleLoopbackTest: () => void;
   onCreateRoom: () => Promise<void>;
   onJoinRoom: (code: string) => Promise<string | null>;
   onLeaveRoom: () => Promise<void>;
   onClose: () => void;
 }
 
+function getVoiceStatusText(
+  status: VoiceStatus,
+  room: RoomState | null,
+  otherCount: number
+): string {
+  if (!room) {
+    return "انضم إلى غرفة أو أنشئ غرفة لتفعيل الدردشة الصوتية التقاربية تلقائياً.";
+  }
+  if (status === "denied") {
+    return "تم رفض إذن الميكروفون — يمكنك اللعب بشكل طبيعي أو إعادة طلب الإذن.";
+  }
+  if (status === "unavailable") {
+    return "لم يتم العثور على ميكروفون متاح في هذا الجهاز (اللعبة تعمل بشكل طبيعي).";
+  }
+  if (status === "connecting") {
+    return "جاري تفعيل الميكروفون وقناة الصوت التقاربي...";
+  }
+  if (otherCount === 0) {
+    return "الميكروفون جاهز — بانتظار انضمام لاعب آخر للغرفة لتفعيل الصوت التقاربي.";
+  }
+  if (room.mode === "local") {
+    return "الوضع المحلي نشط — يعمل الصوت التقاربي بين تبويبات المتصفح، مع خيار اختبار المايك أدناه.";
+  }
+  return "الدردشة الصوتية التقاربية نشطة تلقائياً عبر WebRTC عند الاقتراب من اللاعبين.";
+}
+
 export function RoomModal({
   open,
   room,
+  localPlayerId,
   playerName,
+  micMuted,
+  voiceStatus,
+  proximityRange,
+  loopbackTest,
+  nearbyVoicePeers,
   onPlayerNameChange,
+  onToggleMicMute,
+  onRetryMic,
+  onProximityRangeChange,
+  onToggleLoopbackTest,
   onCreateRoom,
   onJoinRoom,
   onLeaveRoom,
@@ -31,6 +77,10 @@ export function RoomModal({
   const [error, setError] = useState<string | null>(null);
 
   if (!open) return null;
+
+  const otherPlayersCount = room
+    ? room.players.filter((p) => p.id !== localPlayerId).length
+    : 0;
 
   const handleCreate = async () => {
     setError(null);
@@ -71,16 +121,16 @@ export function RoomModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg overflow-hidden rounded-3xl border-4 border-sky-400 bg-white shadow-2xl"
+        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border-4 border-sky-400 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between bg-gradient-to-l from-sky-500 to-blue-600 px-6 py-4 text-white">
           <div>
-            <h2 className="text-xl font-black">👥 اللعب الجماعي (2–3 لاعبين)</h2>
+            <h2 className="text-xl font-black">👥 اللعب الجماعي والصوت التقاربي</h2>
             <p className="text-xs font-bold text-sky-100">
               {isFirebaseConfigured
-                ? "متصل بخدمة Firebase لمزامنة الغرفة والرصيد المشترك"
-                : "وضع تجريبي محلي فوري (بدون الحاجة لمفاتيح Firebase)"}
+                ? "متصل بخدمة Firebase لمزامنة الغرفة والصوت (2–3 لاعبين)"
+                : "وضع تجريبي محلي فوري (بدون مفاتيح Firebase)"}
             </p>
           </div>
           <button
@@ -93,10 +143,10 @@ export function RoomModal({
           </button>
         </div>
 
-        <div className="space-y-4 p-6">
-          {/* Status chip */}
+        <div className="space-y-4 overflow-y-auto p-6">
+          {/* Mode Status Chip */}
           <div
-            className={`rounded-2xl border px-4 py-3 text-xs font-bold ${
+            className={`rounded-2xl border px-4 py-2.5 text-xs font-bold ${
               isFirebaseConfigured
                 ? "border-emerald-200 bg-emerald-50 text-emerald-800"
                 : "border-amber-200 bg-amber-50 text-amber-900"
@@ -104,18 +154,14 @@ export function RoomModal({
           >
             {isFirebaseConfigured ? (
               <span>
-                🟢 Firebase مُعدّ وجاهز! شارك رمز الغرفة (4 أرقام) مع أصدقائك
-                للعب معاً برصيد مشترك.
+                🟢 Firebase جاهز — شارك رمز الغرفة (4 أرقام) مع أصدقائك للعب
+                برصيد مشترك وصوت تقاربي تلقائي.
               </span>
             ) : (
               <span>
-                🟡 الوضع التجريبي المحلي نشط تلقائياً — يمكنك إنشاء غرفة أو
-                الانضمام برمز من 4 أرقام ومشاركة الرصيد حتى بين نافذتين في نفس
-                المتصفح! أضف مفاتيح{" "}
-                <code className="rounded bg-amber-200/70 px-1 font-mono">
-                  NEXT_PUBLIC_FIREBASE_*
-                </code>{" "}
-                لاحقاً للربط السحابي.
+                🟡 الوضع المحلي نشط تلقائياً بدون إعدادات Firebase — يمكنك فتح
+                تبويب ثانٍ والانضمام بنفس رمز الغرفة لتجربة المزامنة والصوت
+                التقاربي مباشرة.
               </span>
             )}
           </div>
@@ -141,6 +187,74 @@ export function RoomModal({
                 </div>
               </div>
 
+              {/* Proximity Voice Status Card (inside RoomModal only) */}
+              <div className="space-y-2.5 rounded-2xl border-2 border-emerald-200 bg-emerald-50/70 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-black text-emerald-950">
+                    🎙️ الدردشة الصوتية التقاربية
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {(voiceStatus === "denied" || voiceStatus === "unavailable") && (
+                      <button
+                        type="button"
+                        onClick={onRetryMic}
+                        className="cursor-pointer rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-black text-slate-950 hover:bg-amber-300"
+                      >
+                        إعادة المحاولة
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onToggleMicMute}
+                      className={`cursor-pointer rounded-lg px-3 py-1 text-xs font-black text-white ${
+                        micMuted
+                          ? "bg-red-500 hover:bg-red-600"
+                          : "bg-emerald-600 hover:bg-emerald-700"
+                      }`}
+                    >
+                      {micMuted ? "🔇 المايك مكتوم" : "🎙️ المايك مفتوح"}
+                    </button>
+                  </div>
+                </div>
+
+                <p className="text-xs font-bold text-slate-700">
+                  {getVoiceStatusText(voiceStatus, room, otherPlayersCount)}
+                </p>
+
+                <div className="flex items-center justify-between gap-3 pt-1 text-xs font-extrabold text-slate-700">
+                  <span>مدى سماع الصوت: {proximityRange} وحدة</span>
+                  <input
+                    type="range"
+                    min={6}
+                    max={24}
+                    step={1}
+                    value={proximityRange}
+                    onChange={(e) => onProximityRangeChange(Number(e.target.value))}
+                    className="w-32 accent-emerald-600"
+                  />
+                </div>
+
+                {room.mode === "local" && voiceStatus === "active" && (
+                  <div className="flex items-center justify-between border-t border-emerald-200 pt-2">
+                    <span className="text-[11px] font-bold text-slate-600">
+                      اختبار صوت الميكروفون محلياً (Loopback):
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onToggleLoopbackTest}
+                      className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-black ${
+                        loopbackTest
+                          ? "bg-amber-400 text-slate-950"
+                          : "bg-white text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50"
+                      }`}
+                    >
+                      {loopbackTest ? "إيقاف الاختبار" : "تجربة الصوت"}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Player Roster with Live Proximity Voice Indicator */}
               <div>
                 <div className="mb-2 flex items-center justify-between text-sm font-extrabold text-slate-700">
                   <span>اللاعبون في الغرفة</span>
@@ -149,23 +263,62 @@ export function RoomModal({
                   </span>
                 </div>
                 <div className="space-y-2">
-                  {room.players.map((p, idx) => (
-                    <div
-                      key={p.id}
-                      className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <span
-                          className="h-3.5 w-3.5 rounded-full"
-                          style={{ backgroundColor: p.color }}
-                        />
-                        <span className="font-bold text-slate-900">{p.name}</span>
+                  {room.players.map((p, idx) => {
+                    const isSelf = p.id === localPlayerId;
+                    const peer = nearbyVoicePeers.find((n) => n.playerId === p.id);
+                    return (
+                      <div
+                        key={p.id}
+                        className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            className="h-3.5 w-3.5 rounded-full"
+                            style={{ backgroundColor: p.color }}
+                          />
+                          <span className="font-bold text-slate-900">
+                            {p.name} {isSelf ? "(أنت)" : ""}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {isSelf ? (
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
+                                micMuted
+                                  ? "bg-red-100 text-red-700"
+                                  : "bg-emerald-100 text-emerald-700"
+                              }`}
+                            >
+                              {micMuted ? "🔇 مكتوم" : "🎙️ نشط"}
+                            </span>
+                          ) : peer ? (
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
+                                peer.micMuted
+                                  ? "bg-slate-200 text-slate-600"
+                                  : peer.audible
+                                    ? "bg-emerald-100 text-emerald-700"
+                                    : "bg-amber-100 text-amber-800"
+                              }`}
+                            >
+                              {peer.micMuted
+                                ? "🔇 مكتوم"
+                                : peer.audible
+                                  ? `🔊 مسموع (${peer.distance.toFixed(1)}م)`
+                                  : `بعيد (${peer.distance.toFixed(1)}م)`}
+                            </span>
+                          ) : (
+                            <span className="text-xs font-bold text-slate-400">
+                              خارج المدى
+                            </span>
+                          )}
+                          <span className="text-[11px] font-bold text-slate-500">
+                            {idx === 0 ? "مضيف" : "شريك"}
+                          </span>
+                        </div>
                       </div>
-                      <span className="text-xs font-bold text-slate-500">
-                        {idx === 0 ? "مضيف الغرفة" : "شريك"}
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 

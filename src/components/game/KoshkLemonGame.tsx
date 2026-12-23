@@ -32,8 +32,16 @@ import {
   readLocalSave,
   subscribeToRoom,
   syncRoomProgress,
+  updatePlayerPresence,
   writeLocalSave,
 } from "@/lib/roomService";
+import {
+  DEFAULT_PROXIMITY_DISTANCE,
+  ProximityVoiceManager,
+  computeDistance3D,
+  computeProximityGain,
+} from "@/lib/proximityVoice";
+import { PLAYER_SPAWN } from "@/lib/worldLayout";
 import { playGameSound } from "@/lib/sound";
 import type { RawAimHit } from "@/components/game/world/FirstPersonController";
 import { GameHUD } from "@/components/ui/GameHUD";
@@ -49,9 +57,11 @@ import type {
   HeldItem,
   InteractTarget,
   MobileInputState,
+  NearbyVoicePeer,
   PrepStationState,
   RoomState,
   ShopItemId,
+  VoiceStatus,
 } from "@/types/game";
 
 const GameScene = dynamic(
@@ -161,7 +171,7 @@ export function KoshkLemonGame() {
   const [toasts, setToasts] = useState<FloatingToast[]>([]);
   const toastIdRef = useRef<number>(1);
 
-  // Multiplayer room state (2-3 players via Local Demo Mode / optional Firebase)
+  // Multiplayer room & Proximity Voice Chat state
   const playerIdRef = useRef<string | null>(null);
   const getPlayerId = useCallback(() => {
     if (!playerIdRef.current) {
@@ -169,9 +179,19 @@ export function KoshkLemonGame() {
     }
     return playerIdRef.current;
   }, []);
+  const [localPlayerId, setLocalPlayerId] = useState<string>("");
   const [playerName, setPlayerName] = useState<string>("بائع الليمون");
   const [room, setRoom] = useState<RoomState | null>(null);
   const roomRef = useRef<RoomState | null>(null);
+
+  const [micMuted, setMicMuted] = useState<boolean>(false);
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
+  const [proximityRange, setProximityRange] = useState<number>(
+    DEFAULT_PROXIMITY_DISTANCE
+  );
+  const [loopbackTest, setLoopbackTest] = useState<boolean>(false);
+  const [nearbyVoicePeers, setNearbyVoicePeers] = useState<NearbyVoicePeer[]>([]);
+  const voiceManagerRef = useRef<ProximityVoiceManager | null>(null);
 
   const mobileInputRef = useRef<MobileInputState>({
     forward: false,
@@ -182,10 +202,18 @@ export function KoshkLemonGame() {
     lookDeltaY: 0,
   });
   const dropPosRef = useRef<[number, number, number]>([0, 0.14, 0.4]);
+  const playerPoseRef = useRef<{
+    position: [number, number, number];
+    rotationY: number;
+  }>({
+    position: [PLAYER_SPAWN.x, PLAYER_SPAWN.y, PLAYER_SPAWN.z],
+    rotationY: 0,
+  });
 
-  // Hydrate local save on mount without violating SSR prerender determinism
+  // Hydrate local save & stable localPlayerId on mount without violating SSR prerender determinism
   useEffect(() => {
     const timer = window.setTimeout(() => {
+      setLocalPlayerId(getPlayerId());
       const saved = readLocalSave();
       if (saved) {
         setBalance(saved.balance);
@@ -198,7 +226,7 @@ export function KoshkLemonGame() {
       hydratedRef.current = true;
     }, 0);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [getPlayerId]);
 
   // Persist progress locally whenever economy/upgrades/kiosk/branches change
   useEffect(() => {
@@ -251,6 +279,120 @@ export function KoshkLemonGame() {
     });
     return unsubscribe;
   }, [room?.code, room?.mode]);
+
+  // Proximity Voice Chat lifecycle tied to active room
+  useEffect(() => {
+    if (!room?.code || !localPlayerId) {
+      return;
+    }
+
+    const manager = new ProximityVoiceManager({
+      roomCode: room.code,
+      mode: room.mode,
+      localPlayerId,
+      initialMicMuted: micMuted,
+      onStatusChange: (nextStatus) => {
+        setVoiceStatus(nextStatus);
+      },
+      onPeerStateChange: () => {
+        // Peer connection state is sampled in the proximity tick loop
+      },
+    });
+    voiceManagerRef.current = manager;
+    void manager.start();
+
+    return () => {
+      manager.dispose();
+      if (voiceManagerRef.current === manager) {
+        voiceManagerRef.current = null;
+      }
+      setLoopbackTest(false);
+      setNearbyVoicePeers([]);
+      setVoiceStatus("idle");
+    };
+    // Intentionally recreate manager only when room code/mode or localPlayerId changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.code, room?.mode, localPlayerId]);
+
+  // Sync WebRTC peers whenever the room player roster changes
+  useEffect(() => {
+    const manager = voiceManagerRef.current;
+    if (!manager || !room || !localPlayerId) return;
+    const remoteIds = room.players
+      .filter((p) => p.id !== localPlayerId)
+      .map((p) => p.id);
+    manager.syncPeers(remoteIds);
+  }, [room, localPlayerId]);
+
+  // Apply mic mute toggle immediately to WebRTC tracks
+  useEffect(() => {
+    voiceManagerRef.current?.setMicMuted(micMuted);
+  }, [micMuted]);
+
+  // Throttled 3D player position & mic state sync while in a room
+  useEffect(() => {
+    if (!room?.code || !localPlayerId) return;
+    const code = room.code;
+    const mode = room.mode;
+    const syncOnce = () => {
+      const pose = playerPoseRef.current;
+      void updatePlayerPresence(
+        code,
+        mode,
+        localPlayerId,
+        [pose.position[0], pose.position[1], pose.position[2]],
+        pose.rotationY,
+        micMuted
+      );
+    };
+    syncOnce();
+    const timer = window.setInterval(syncOnce, 400);
+    return () => window.clearInterval(timer);
+  }, [room?.code, room?.mode, localPlayerId, micMuted]);
+
+  // Real-time 3D distance calculation + GainNode falloff update for every room teammate
+  useEffect(() => {
+    if (!room?.code || !localPlayerId) return;
+    const timer = window.setInterval(() => {
+      const currentRoom = roomRef.current;
+      const manager = voiceManagerRef.current;
+      if (!currentRoom) return;
+      const myPos = playerPoseRef.current.position;
+      const peers: NearbyVoicePeer[] = [];
+
+      for (const p of currentRoom.players) {
+        if (p.id === localPlayerId) continue;
+        const remotePos: [number, number, number] = p.position ?? [
+          PLAYER_SPAWN.x + 1.5,
+          PLAYER_SPAWN.y,
+          PLAYER_SPAWN.z,
+        ];
+        const distance = computeDistance3D(myPos, remotePos);
+        const rawGain = computeProximityGain(distance, proximityRange);
+        const peerMuted = Boolean(p.micMuted);
+        const effectiveGain = peerMuted ? 0 : rawGain;
+
+        manager?.setPeerGain(p.id, effectiveGain);
+
+        if (distance <= proximityRange) {
+          peers.push({
+            playerId: p.id,
+            name: p.name,
+            color: p.color,
+            distance,
+            gain: effectiveGain,
+            audible: effectiveGain > 0.02,
+            micMuted: peerMuted,
+            connected: manager?.isPeerConnected(p.id) ?? false,
+          });
+        }
+      }
+
+      setNearbyVoicePeers(peers);
+    }, 200);
+
+    return () => window.clearInterval(timer);
+  }, [room?.code, localPlayerId, proximityRange]);
 
   const syncIfInRoom = useCallback(
     (
@@ -446,7 +588,7 @@ export function KoshkLemonGame() {
     return () => window.clearInterval(timer);
   }, [branches, ownedUpgrades, pushToast, syncIfInRoom]);
 
-  // Global keyboard shortcuts (B = Shop, M = Room)
+  // Global keyboard shortcuts (B = Shop, M = Room, V = Mic Mute/Unmute)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
@@ -458,6 +600,8 @@ export function KoshkLemonGame() {
       } else if (e.code === "KeyM" && !e.repeat) {
         setShopOpen(false);
         setRoomModalOpen((prev) => !prev);
+      } else if (e.code === "KeyV" && !e.repeat) {
+        setMicMuted((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -1061,6 +1205,34 @@ export function KoshkLemonGame() {
     pushToast("غادرت الغرفة الجماعية", "info");
   }, [room, getPlayerId, pushToast]);
 
+  const handleToggleMicMute = useCallback(() => {
+    if (voiceStatus === "denied" || voiceStatus === "unavailable") {
+      if (voiceManagerRef.current) {
+        void voiceManagerRef.current.start();
+      } else {
+        setRoomModalOpen(true);
+      }
+      return;
+    }
+    setMicMuted((prev) => {
+      const next = !prev;
+      pushToast(next ? "🔇 تم كتم الميكروفون" : "🎙️ الميكروفون مفتوح", "info");
+      return next;
+    });
+  }, [voiceStatus, pushToast]);
+
+  const handleRetryMic = useCallback(() => {
+    void voiceManagerRef.current?.start();
+  }, []);
+
+  const handleToggleLoopbackTest = useCallback(() => {
+    setLoopbackTest((prev) => {
+      const next = !prev;
+      voiceManagerRef.current?.setLoopbackTest(next);
+      return next;
+    });
+  }, []);
+
   const uiModalOpen = shopOpen || roomModalOpen || portraitBlocked;
 
   return (
@@ -1082,6 +1254,10 @@ export function KoshkLemonGame() {
         servedNonce={servedNonce}
         mobileInputRef={mobileInputRef}
         dropPosRef={dropPosRef}
+        playerPoseRef={playerPoseRef}
+        roomPlayers={room?.players ?? []}
+        localPlayerId={localPlayerId}
+        nearbyVoicePeers={nearbyVoicePeers}
         onAimChange={setAimHit}
         onTriggerInteract={handleTriggerInteract}
         onTriggerDrop={handleTriggerDrop}
@@ -1102,6 +1278,9 @@ export function KoshkLemonGame() {
         uiModalOpen={uiModalOpen}
         room={room}
         muted={muted}
+        micMuted={micMuted}
+        voiceStatus={voiceStatus}
+        nearbyVoicePeers={nearbyVoicePeers}
         showMobileControls={showMobileControls}
         toasts={toasts}
         mobileInputRef={mobileInputRef}
@@ -1114,6 +1293,7 @@ export function KoshkLemonGame() {
           setRoomModalOpen(true);
         }}
         onToggleMute={() => setMuted((m) => !m)}
+        onToggleMicMute={handleToggleMicMute}
         onToggleMobileControls={() => setShowMobileControls((v) => !v)}
         onTriggerInteract={handleTriggerInteract}
         onTriggerDrop={handleTriggerDrop}
@@ -1139,8 +1319,18 @@ export function KoshkLemonGame() {
       <RoomModal
         open={roomModalOpen}
         room={room}
+        localPlayerId={localPlayerId}
         playerName={playerName}
+        micMuted={micMuted}
+        voiceStatus={voiceStatus}
+        proximityRange={proximityRange}
+        loopbackTest={loopbackTest}
+        nearbyVoicePeers={nearbyVoicePeers}
         onPlayerNameChange={setPlayerName}
+        onToggleMicMute={handleToggleMicMute}
+        onRetryMic={handleRetryMic}
+        onProximityRangeChange={setProximityRange}
+        onToggleLoopbackTest={handleToggleLoopbackTest}
         onCreateRoom={handleCreateRoom}
         onJoinRoom={handleJoinRoom}
         onLeaveRoom={handleLeaveRoom}

@@ -1,4 +1,6 @@
 import {
+  addDoc,
+  collection,
   doc,
   getDoc,
   onSnapshot,
@@ -18,11 +20,13 @@ import type {
   RoomPlayer,
   RoomState,
   ShopItemId,
+  VoiceSignalMessage,
 } from "@/types/game";
 
 const LOCAL_STORAGE_PREFIX = "koshk-lemon-room:";
 const LOCAL_SAVE_KEY = "koshk-lemon-local-save-v2";
 const BROADCAST_CHANNEL_NAME = "koshk-lemon-rooms-v1";
+const VOICE_SIGNAL_CHANNEL_NAME = "koshk-lemon-voice-signals-v1";
 const PLAYER_COLORS = ["#ef4444", "#3b82f6", "#10b981"];
 
 export function generateRoomCode(): string {
@@ -424,6 +428,153 @@ export function subscribeToRoom(
     if (typeof window !== "undefined") {
       window.removeEventListener("storage", handleStorage);
     }
+    if (channel) {
+      channel.close();
+    }
+  };
+}
+
+export async function updatePlayerPresence(
+  code: string,
+  mode: "firebase" | "local",
+  playerId: string,
+  position: [number, number, number],
+  rotationY: number,
+  micMuted: boolean
+): Promise<void> {
+  const roundedPos: [number, number, number] = [
+    Math.round(position[0] * 100) / 100,
+    Math.round(position[1] * 100) / 100,
+    Math.round(position[2] * 100) / 100,
+  ];
+  const roundedRot = Math.round(rotationY * 100) / 100;
+  const now = Date.now();
+
+  if (mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      try {
+        const ref = doc(db, "rooms", code);
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) return;
+          const current = normalizeRoom(snap.data() as RoomState);
+          const players = current.players.map((p) =>
+            p.id === playerId
+              ? {
+                  ...p,
+                  position: roundedPos,
+                  rotationY: roundedRot,
+                  micMuted,
+                  lastSeen: now,
+                }
+              : p
+          );
+          tx.set(ref, { ...current, players, updatedAt: now });
+        });
+        return;
+      } catch {
+        // Ignore transient network errors for position ticks
+      }
+    }
+  }
+
+  const localRoom = readLocalRoom(code);
+  if (!localRoom) return;
+  const players = localRoom.players.map((p) =>
+    p.id === playerId
+      ? {
+          ...p,
+          position: roundedPos,
+          rotationY: roundedRot,
+          micMuted,
+          lastSeen: now,
+        }
+      : p
+  );
+  writeLocalRoom({ ...localRoom, players, updatedAt: now });
+}
+
+export async function sendVoiceSignal(
+  code: string,
+  mode: "firebase" | "local",
+  signal: VoiceSignalMessage
+): Promise<void> {
+  if (mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      try {
+        const signalsCol = collection(db, "rooms", code, "voiceSignals");
+        await addDoc(signalsCol, signal);
+        return;
+      } catch {
+        // Fall through to local BroadcastChannel if network fails
+      }
+    }
+  }
+
+  if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+    try {
+      const channel = new BroadcastChannel(VOICE_SIGNAL_CHANNEL_NAME);
+      channel.postMessage({ type: "voice-signal", code, signal });
+      channel.close();
+    } catch {
+      // Ignore BroadcastChannel errors
+    }
+  }
+}
+
+export function subscribeVoiceSignals(
+  code: string,
+  mode: "firebase" | "local",
+  localPlayerId: string,
+  onSignal: (signal: VoiceSignalMessage) => void
+): () => void {
+  const seenIds = new Set<string>();
+  const startedAt = Date.now() - 3000;
+
+  const deliver = (signal: VoiceSignalMessage) => {
+    if (!signal || signal.to !== localPlayerId || signal.from === localPlayerId) {
+      return;
+    }
+    if (signal.createdAt < startedAt) return;
+    if (seenIds.has(signal.id)) return;
+    seenIds.add(signal.id);
+    onSignal(signal);
+  };
+
+  if (mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      const signalsCol = collection(db, "rooms", code, "voiceSignals");
+      const unsub: Unsubscribe = onSnapshot(
+        signalsCol,
+        (snapshot) => {
+          snapshot.docChanges().forEach((change) => {
+            if (change.type === "added") {
+              deliver(change.doc.data() as VoiceSignalMessage);
+            }
+          });
+        },
+        () => {
+          // Ignore transient listener errors
+        }
+      );
+      return unsub;
+    }
+  }
+
+  let channel: BroadcastChannel | null = null;
+  if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+    channel = new BroadcastChannel(VOICE_SIGNAL_CHANNEL_NAME);
+    channel.onmessage = (evt: MessageEvent) => {
+      if (evt.data?.type === "voice-signal" && evt.data?.code === code) {
+        deliver(evt.data.signal as VoiceSignalMessage);
+      }
+    };
+  }
+
+  return () => {
     if (channel) {
       channel.close();
     }

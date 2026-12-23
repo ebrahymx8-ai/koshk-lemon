@@ -6,6 +6,7 @@ import { LemonadeKiosk } from "@/components/game/world/LemonadeKiosk";
 import { TrafficAndCustomers } from "@/components/game/world/TrafficAndCustomers";
 import { DroppedItems } from "@/components/game/world/DroppedItems";
 import { BranchKiosks } from "@/components/game/world/BranchKiosks";
+import { RemotePlayers } from "@/components/game/world/RemotePlayers";
 import {
   FirstPersonController,
   type RawAimHit,
@@ -16,7 +17,9 @@ import type {
   DroppedItem,
   HeldItem,
   MobileInputState,
+  NearbyVoicePeer,
   PrepStationState,
+  RoomPlayer,
   ShopItemId,
 } from "@/types/game";
 
@@ -37,6 +40,13 @@ interface GameSceneProps {
   servedNonce: number;
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   dropPosRef: React.MutableRefObject<[number, number, number]>;
+  playerPoseRef: React.MutableRefObject<{
+    position: [number, number, number];
+    rotationY: number;
+  }>;
+  roomPlayers: RoomPlayer[];
+  localPlayerId: string;
+  nearbyVoicePeers: NearbyVoicePeer[];
   onAimChange: (hit: RawAimHit | null) => void;
   onPointerLockChange?: (locked: boolean) => void;
   onTriggerInteract: () => void;
@@ -61,6 +71,10 @@ export function GameScene({
   servedNonce,
   mobileInputRef,
   dropPosRef,
+  playerPoseRef,
+  roomPlayers,
+  localPlayerId,
+  nearbyVoicePeers,
   onAimChange,
   onPointerLockChange,
   onTriggerInteract,
@@ -131,6 +145,13 @@ export function GameScene({
           onCustomerArrived={onCustomerArrived}
         />
 
+        {/* Remote Room Players (for 2-3 player rooms + proximity voice visual ring) */}
+        <RemotePlayers
+          players={roomPlayers}
+          localPlayerId={localPlayerId}
+          nearbyPeers={nearbyVoicePeers}
+        />
+
         {/* First-Person Movement, Look, Crosshair Aiming, Held Item & Drop (Q/G) */}
         <FirstPersonController
           uiModalOpen={uiModalOpen}
@@ -140,6 +161,7 @@ export function GameScene({
           moveSpeed={moveSpeed}
           mobileInputRef={mobileInputRef}
           dropPosRef={dropPosRef}
+          playerPoseRef={playerPoseRef}
           onAimChange={onAimChange}
           onPointerLockChange={onPointerLockChange}
           onTriggerInteract={onTriggerInteract}
