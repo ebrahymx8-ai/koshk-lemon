@@ -3,6 +3,7 @@
 import { Canvas } from "@react-three/fiber";
 import { CartoonEnvironment } from "@/components/game/world/CartoonEnvironment";
 import { LemonadeKiosk } from "@/components/game/world/LemonadeKiosk";
+import { LemonCarrierWorker } from "@/components/game/world/LemonCarrierWorker";
 import { ShopBarnWarehouse } from "@/components/game/world/ShopBarnWarehouse";
 import { GearTable } from "@/components/game/world/GearTable";
 import { TrafficAndCustomers } from "@/components/game/world/TrafficAndCustomers";
@@ -18,6 +19,7 @@ import {
 } from "@/components/game/world/FirstPersonController";
 import type {
   BranchesMap,
+  CarrierWorkerSyncPayload,
   CustomerOrderInfo,
   DroppedItem,
   HeldItem,
@@ -31,6 +33,7 @@ import type {
 
 interface GameSceneProps {
   lemonPileCount: number;
+  lemonPileRef: React.MutableRefObject<number>;
   pickBurstNonce: number;
   pickBurstCount: number;
   prep: PrepStationState;
@@ -40,6 +43,12 @@ interface GameSceneProps {
   purchasedGear: PurchasedGearMap;
   equippedGearId: ShopItemId | null;
   branches: BranchesMap;
+  carrierEnabled: boolean;
+  roundEnded: boolean;
+  carrierIsAuthority: boolean;
+  carrierSyncRef: React.MutableRefObject<CarrierWorkerSyncPayload>;
+  onCarrierPickup: (requestedCount: number) => number;
+  onCarrierPlace: (carriedCount: number) => void;
   customers: CustomerOrderInfo[];
   droppedItems: DroppedItem[];
   heldItem: HeldItem;
@@ -66,6 +75,7 @@ interface GameSceneProps {
 
 export function GameScene({
   lemonPileCount,
+  lemonPileRef,
   pickBurstNonce,
   pickBurstCount,
   prep,
@@ -75,6 +85,12 @@ export function GameScene({
   purchasedGear,
   equippedGearId,
   branches,
+  carrierEnabled,
+  roundEnded,
+  carrierIsAuthority,
+  carrierSyncRef,
+  onCarrierPickup,
+  onCarrierPlace,
   customers,
   droppedItems,
   heldItem,
@@ -141,6 +157,17 @@ export function GameScene({
           ownedUpgrades={ownedUpgrades}
           highlightedStation={aimHit?.station ?? null}
           chopAnimNonce={chopAnimNonce}
+        />
+
+        {/* Slow Animated Lemon Carrier Worker (Mountain <-> Kiosk raw delivery only; no cut/squeeze/money) */}
+        <LemonCarrierWorker
+          enabled={carrierEnabled}
+          roundEnded={roundEnded}
+          isAuthority={carrierIsAuthority}
+          lemonPileRef={lemonPileRef}
+          carrierSyncRef={carrierSyncRef}
+          onPickupFromMountain={onCarrierPickup}
+          onPlaceAtKiosk={onCarrierPlace}
         />
 
         {/* Distant Large Wooden Cow-Barn Shop Warehouse with decorative wall racks */}

@@ -40,9 +40,11 @@ import {
   readTouchScaleSettings,
   sendPlayerHeartbeat,
   signalImmediateExit,
+  subscribeCarrierWorkerState,
   subscribeRoomPresence,
   subscribeToRoom,
   syncRoomProgress,
+  updateCarrierWorkerState,
   updatePlayerPresence,
   writeLocalSave,
   writeTouchScaleSettings,
@@ -70,6 +72,7 @@ import { MobileLandscapeGuard } from "@/components/ui/MobileLandscapeGuard";
 import type {
   BranchId,
   BranchesMap,
+  CarrierWorkerSyncPayload,
   CustomerOrderInfo,
   DroppedItem,
   FloatingToast,
@@ -162,6 +165,7 @@ export function KoshkLemonGame() {
   const [ownedUpgrades, setOwnedUpgrades] = useState<ShopItemId[]>([]);
   const [purchasedGear, setPurchasedGear] = useState<PurchasedGearMap>({});
   const [kioskLevel, setKioskLevel] = useState<number>(1);
+  const [carrierEnabled, setCarrierEnabled] = useState<boolean>(false);
   const [activeBranchId, setActiveBranchId] = useState<BranchId>(
     DEFAULT_ACTIVE_BRANCH_ID
   );
@@ -229,6 +233,15 @@ export function KoshkLemonGame() {
   const prepRef = useRef<PrepStationState>(prep);
   const customersRef = useRef<CustomerOrderInfo[]>(customers);
   const lemonPileRef = useRef<number>(lemonPileCount);
+  const carrierSyncRef = useRef<CarrierWorkerSyncPayload>({
+    enabled: false,
+    phase: "idle",
+    position: [-1.45, 0, -0.22],
+    rotationY: 0,
+    carryingCount: 0,
+    pickNonce: 0,
+    updatedAt: 0,
+  });
 
   const [micMuted, setMicMuted] = useState<boolean>(false);
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
@@ -272,6 +285,9 @@ export function KoshkLemonGame() {
         setPurchasedGear(
           normalizePurchasedGear(saved.ownedUpgrades, saved.purchasedGear)
         );
+        if (saved.ownedUpgrades.includes("worker_gatherer")) {
+          setCarrierEnabled(true);
+        }
         setKioskLevel(saved.kioskLevel);
         setActiveBranchId(saved.activeBranchId);
         setBranches(saved.branches);
@@ -410,6 +426,7 @@ export function KoshkLemonGame() {
       setPurchasedGear(updated.purchasedGear);
       setKioskLevel(updated.kioskLevel);
       setActiveBranchId(updated.activeBranchId);
+      setCarrierEnabled(Boolean(updated.carrierEnabled));
       setBranches(updated.branches);
     });
     return unsubscribe;
@@ -741,6 +758,7 @@ export function KoshkLemonGame() {
           | "purchasedGear"
           | "kioskLevel"
           | "activeBranchId"
+          | "carrierEnabled"
           | "branches"
         >
       >
@@ -940,32 +958,99 @@ export function KoshkLemonGame() {
     }
   }, [customers, muted, pushToast, roundEnded]);
 
-  // Staff automation (solo or Host ONLY; cashier ONLY sells to real arrived customers using real pitcher juice!)
+  // Staff automation (solo or Host ONLY; gatherer is now the slow physical LemonCarrierWorker, NEVER cuts/squeezes/adds money!)
   const isHostOrSolo = !room || room.hostId === localPlayerId;
+
+  // Sync Lemon Carrier Worker position & phase across online room (pure ref updates; zero setState in useFrame)
+  useEffect(() => {
+    if (!room?.code || room.closed) return;
+    const code = room.code;
+    const mode = room.mode;
+
+    if (!isHostOrSolo) {
+      return subscribeCarrierWorkerState(code, mode, (payload) => {
+        carrierSyncRef.current = payload;
+      });
+    }
+
+    let lastKey = "";
+    const timer = window.setInterval(() => {
+      if (roomRef.current?.closed) return;
+      const s = carrierSyncRef.current;
+      const key = `${s.enabled ? 1 : 0}:${s.phase}:${Math.round(s.position[0] * 10)}:${Math.round(s.position[2] * 10)}:${s.carryingCount}:${s.pickNonce}`;
+      if (key === lastKey) return;
+      lastKey = key;
+      void updateCarrierWorkerState(code, mode, s);
+    }, 120);
+
+    return () => window.clearInterval(timer);
+  }, [room?.code, room?.mode, room?.closed, isHostOrSolo]);
+
+  // Lemon Carrier Worker callbacks: raw lemon transfer ONLY (strictly NO cutting, NO squeezing, NO balance changes)
+  const handleCarrierPickup = useCallback(
+    (requestedCount: number): number => {
+      if (roundEnded) return 0;
+      const currentPile = lemonPileRef.current;
+      if (currentPile <= 0) return 0;
+      const taken = Math.min(requestedCount, currentPile);
+      const nextPile = Math.max(0, currentPile - taken);
+      lemonPileRef.current = nextPile;
+      setLemonPileCount(nextPile);
+      setPickBurstCount(taken);
+      setPickBurstNonce((n) => n + 1);
+      syncIfInRoom({ lemonPileCount: nextPile });
+      return taken;
+    },
+    [roundEnded, syncIfInRoom]
+  );
+
+  const handleCarrierPlace = useCallback(
+    (carriedCount: number) => {
+      if (carriedCount <= 0 || roundEnded) return;
+      // Place raw whole lemons at kiosk cutting board only — never cut, never squeeze, never touch balance
+      setPrep((prev) => ({
+        ...prev,
+        boardWholeLemons: prev.boardWholeLemons + carriedCount,
+      }));
+      playGameSound("pick", muted);
+      pushToast(`🚶 عامل النقل وضع ${carriedCount} ليمونات خام عند الكشك`, "lemon");
+    },
+    [roundEnded, muted, pushToast]
+  );
+
+  const handleToggleCarrier = useCallback(() => {
+    setCarrierEnabled((prev) => {
+      const next = !prev;
+      carrierSyncRef.current.enabled = next;
+      syncIfInRoom({ carrierEnabled: next });
+      pushToast(
+        next
+          ? "🚶 تم تشغيل عامل نقل الليمون (نقل خام من الجبل للكشك فقط)"
+          : "⏸️ تم إيقاف عامل نقل الليمون",
+        "info"
+      );
+      return next;
+    });
+  }, [pushToast, syncIfInRoom]);
+
   useEffect(() => {
     if (roundEnded || !isHostOrSolo) return;
-    const hasGatherer = ownedUpgrades.includes("worker_gatherer");
     const hasPrep = ownedUpgrades.includes("worker_prep");
     const hasCashier = ownedUpgrades.includes("worker_cashier");
     const hasManager = ownedUpgrades.includes("worker_manager");
-    if (!hasGatherer && !hasPrep && !hasCashier) return;
+    if (!hasPrep && !hasCashier) return;
 
     const timer = window.setInterval(() => {
       const currentPile = lemonPileRef.current;
 
-      // 1. Gatherer & Prep worker only harvest/squeeze real lemons from the mountain
-      if ((hasGatherer || hasPrep) && currentPile > 0) {
-        const lemonsUsed = hasGatherer ? (hasManager ? 3 : 2) : 1;
-        const actualUsed = Math.min(currentPile, lemonsUsed);
+      // 1. Prep worker squeezes real lemons from the mountain into juice
+      if (hasPrep && currentPile > 0) {
+        const actualUsed = Math.min(currentPile, 1);
         if (actualUsed > 0) {
           const nextPile = Math.max(0, currentPile - actualUsed);
           lemonPileRef.current = nextPile;
           setLemonPileCount(nextPile);
           syncIfInRoom({ lemonPileCount: nextPile });
-          if (hasGatherer) {
-            setPickBurstCount(actualUsed);
-            setPickBurstNonce((n) => n + 1);
-          }
           const mlAdded = Math.round(
             actualUsed * juicePerLemonMl * (hasManager ? 1.25 : 1)
           );
@@ -1581,6 +1666,10 @@ export function KoshkLemonGame() {
       const nextGear = normalizePurchasedGear(nextUpgrades, purchasedGear);
       setOwnedUpgrades(nextUpgrades);
       setPurchasedGear(nextGear);
+      if (itemId === "worker_gatherer") {
+        setCarrierEnabled(true);
+        syncIfInRoom({ carrierEnabled: true });
+      }
       commitEconomyTransaction({
         transactionId: `buy-${itemId}-${Date.now()}`,
         balanceDelta: -item.price,
@@ -1591,7 +1680,15 @@ export function KoshkLemonGame() {
       playGameSound("buy", muted);
       pushToast(`🎉 تم شراء ${item.name} — ظهر على طاولة الأغراض!`, "gold");
     },
-    [balance, ownedUpgrades, purchasedGear, muted, pushToast, commitEconomyTransaction]
+    [
+      balance,
+      ownedUpgrades,
+      purchasedGear,
+      muted,
+      pushToast,
+      syncIfInRoom,
+      commitEconomyTransaction,
+    ]
   );
 
   // Kiosk Level Upgrade (1 -> 5)
@@ -1748,6 +1845,7 @@ export function KoshkLemonGame() {
     setOwnedUpgrades([]);
     setPurchasedGear({});
     setKioskLevel(1);
+    setCarrierEnabled(false);
     setActiveBranchId(DEFAULT_ACTIVE_BRANCH_ID);
     setBranches(freshBranches);
     setHeldItem({ type: "none", count: 0 });
@@ -1771,6 +1869,7 @@ export function KoshkLemonGame() {
       ownedUpgrades: [],
       purchasedGear: {},
       kioskLevel: 1,
+      carrierEnabled: false,
       activeBranchId: DEFAULT_ACTIVE_BRANCH_ID,
       branches: freshBranches,
     });
@@ -1789,6 +1888,7 @@ export function KoshkLemonGame() {
       purchasedGear,
       kioskLevel,
       activeBranchId,
+      carrierEnabled,
       branches,
     });
     if (res.ok && res.room) {
@@ -1805,6 +1905,7 @@ export function KoshkLemonGame() {
     purchasedGear,
     kioskLevel,
     activeBranchId,
+    carrierEnabled,
     branches,
     pushToast,
   ]);
@@ -1825,6 +1926,7 @@ export function KoshkLemonGame() {
       setPurchasedGear(res.room.purchasedGear);
       setKioskLevel(res.room.kioskLevel);
       setActiveBranchId(res.room.activeBranchId);
+      setCarrierEnabled(Boolean(res.room.carrierEnabled));
       setBranches(res.room.branches);
       pushToast(`👥 انضممت إلى الغرفة #${res.room.code}`, "info");
       return null;
@@ -1915,6 +2017,7 @@ export function KoshkLemonGame() {
     <main className="relative h-screen w-screen overflow-hidden bg-sky-400">
       <GameScene
         lemonPileCount={lemonPileCount}
+        lemonPileRef={lemonPileRef}
         pickBurstNonce={pickBurstNonce}
         pickBurstCount={pickBurstCount}
         prep={prep}
@@ -1924,6 +2027,12 @@ export function KoshkLemonGame() {
         purchasedGear={purchasedGear}
         equippedGearId={equippedGearId}
         branches={branches}
+        carrierEnabled={carrierEnabled}
+        roundEnded={roundEnded}
+        carrierIsAuthority={isHostOrSolo}
+        carrierSyncRef={carrierSyncRef}
+        onCarrierPickup={handleCarrierPickup}
+        onCarrierPlace={handleCarrierPlace}
         customers={customers}
         droppedItems={droppedItems}
         heldItem={heldItem}
@@ -1969,12 +2078,14 @@ export function KoshkLemonGame() {
         voiceStatus={voiceStatus}
         nearbyVoicePeers={nearbyVoicePeers}
         showMobileControls={showMobileControls}
+        carrierEnabled={carrierEnabled}
         moveIconScale={moveIconScale}
         pickIconScale={pickIconScale}
         roundEnded={roundEnded}
         toasts={toasts}
         mobileInputRef={mobileInputRef}
         onSelectBranch={handleSelectBranch}
+        onToggleCarrier={handleToggleCarrier}
         onMoveIconScaleChange={handleMoveIconScaleChange}
         onPickIconScaleChange={handlePickIconScaleChange}
         onKickPlayer={(targetId) => {

@@ -18,6 +18,7 @@ import {
 import type {
   BranchId,
   BranchesMap,
+  CarrierWorkerSyncPayload,
   HeldItem,
   LocalSaveSnapshot,
   PurchasedGearMap,
@@ -34,6 +35,8 @@ const LEGACY_LOCAL_SAVE_KEY = "koshk-lemon-local-save-v2";
 const TOUCH_SCALE_STORAGE_KEY = "koshk-lemon-touch-scale-v1";
 const BROADCAST_CHANNEL_NAME = "koshk-lemon-rooms-v1";
 const PRESENCE_CHANNEL_NAME = "koshk-lemon-presence-v1";
+const CARRIER_CHANNEL_NAME = "koshk-lemon-carrier-v1";
+const CARRIER_PRESENCE_DOC_ID = "_carrier_worker";
 const VOICE_SIGNAL_CHANNEL_NAME = "koshk-lemon-voice-signals-v1";
 const PLAYER_COLORS = ["#ef4444", "#3b82f6", "#10b981"];
 
@@ -309,6 +312,7 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
     kickedPlayerIds: Array.isArray(raw.kickedPlayerIds) ? raw.kickedPlayerIds : [],
     processedTxIds: Array.isArray(raw.processedTxIds) ? raw.processedTxIds.slice(-80) : [],
     activeBranchId: normalizeActiveBranchId(raw.activeBranchId),
+    carrierEnabled: Boolean(raw.carrierEnabled),
     sharedBalance: typeof raw.sharedBalance === "number" ? raw.sharedBalance : 0,
     cupsServed: typeof raw.cupsServed === "number" ? raw.cupsServed : 0,
     lemonPileCount:
@@ -371,6 +375,7 @@ export async function createRoom(
     purchasedGear?: PurchasedGearMap;
     kioskLevel: number;
     activeBranchId: BranchId;
+    carrierEnabled?: boolean;
     branches: BranchesMap;
   }
 ): Promise<RoomActionResult> {
@@ -395,6 +400,7 @@ export async function createRoom(
     kickedPlayerIds: [],
     processedTxIds: [],
     activeBranchId: normalizeActiveBranchId(seedState?.activeBranchId),
+    carrierEnabled: Boolean(seedState?.carrierEnabled),
     sharedBalance: seedState?.balance ?? 0,
     cupsServed: seedState?.cupsServed ?? 0,
     lemonPileCount: seedState?.lemonPileCount ?? INITIAL_LEMON_PILE,
@@ -1047,6 +1053,7 @@ export async function syncRoomProgress(
       | "purchasedGear"
       | "kioskLevel"
       | "activeBranchId"
+      | "carrierEnabled"
       | "branches"
     >
   >
@@ -1243,7 +1250,7 @@ export function subscribeRoomPresence(
   onLocalKicked?: () => void
 ): () => void {
   const handle = (raw: PlayerPresencePayload) => {
-    if (!raw || !raw.playerId) return;
+    if (!raw || !raw.playerId || raw.playerId === CARRIER_PRESENCE_DOC_ID) return;
     if (raw.playerId === localPlayerId) {
       if (raw.kicked) {
         onLocalKicked?.();
@@ -1294,6 +1301,110 @@ export function subscribeRoomPresence(
     channel.onmessage = (evt: MessageEvent) => {
       if (evt.data?.type === "presence-update" && evt.data?.code === code) {
         handle(evt.data.payload as PlayerPresencePayload);
+      }
+    };
+  }
+
+  return () => {
+    if (channel) {
+      channel.close();
+    }
+  };
+}
+
+export async function updateCarrierWorkerState(
+  code: string,
+  mode: "firebase" | "local",
+  payload: CarrierWorkerSyncPayload
+): Promise<void> {
+  const normalized: CarrierWorkerSyncPayload = {
+    enabled: Boolean(payload.enabled),
+    phase: payload.phase,
+    position: [
+      Math.round(payload.position[0] * 100) / 100,
+      Math.round(payload.position[1] * 100) / 100,
+      Math.round(payload.position[2] * 100) / 100,
+    ],
+    rotationY: Math.round(payload.rotationY * 100) / 100,
+    carryingCount: Math.max(0, Math.floor(payload.carryingCount)),
+    pickNonce: Math.max(0, Math.floor(payload.pickNonce)),
+    updatedAt: Date.now(),
+  };
+
+  if (mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      try {
+        const ref = doc(db, "rooms", code, "presence", CARRIER_PRESENCE_DOC_ID);
+        await setDoc(ref, {
+          ...normalized,
+          playerId: CARRIER_PRESENCE_DOC_ID,
+        });
+        return;
+      } catch {
+        // Ignore transient network errors
+      }
+    }
+  }
+
+  if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+    try {
+      const channel = new BroadcastChannel(CARRIER_CHANNEL_NAME);
+      channel.postMessage({ type: "carrier-update", code, payload: normalized });
+      channel.close();
+    } catch {
+      // Ignore BroadcastChannel errors
+    }
+  }
+}
+
+export function subscribeCarrierWorkerState(
+  code: string,
+  mode: "firebase" | "local",
+  onCarrier: (payload: CarrierWorkerSyncPayload) => void
+): () => void {
+  const handle = (raw: Partial<CarrierWorkerSyncPayload>) => {
+    if (!raw || !Array.isArray(raw.position)) return;
+    onCarrier({
+      enabled: Boolean(raw.enabled),
+      phase: raw.phase ?? "idle",
+      position: [
+        raw.position[0] ?? -1.45,
+        raw.position[1] ?? 0,
+        raw.position[2] ?? -0.45,
+      ],
+      rotationY: typeof raw.rotationY === "number" ? raw.rotationY : 0,
+      carryingCount: typeof raw.carryingCount === "number" ? raw.carryingCount : 0,
+      pickNonce: typeof raw.pickNonce === "number" ? raw.pickNonce : 0,
+      updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
+    });
+  };
+
+  if (mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      const ref = doc(db, "rooms", code, "presence", CARRIER_PRESENCE_DOC_ID);
+      const unsub: Unsubscribe = onSnapshot(
+        ref,
+        (snap) => {
+          if (snap.exists()) {
+            handle(snap.data() as Partial<CarrierWorkerSyncPayload>);
+          }
+        },
+        () => {
+          // Ignore transient listener errors
+        }
+      );
+      return unsub;
+    }
+  }
+
+  let channel: BroadcastChannel | null = null;
+  if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+    channel = new BroadcastChannel(CARRIER_CHANNEL_NAME);
+    channel.onmessage = (evt: MessageEvent) => {
+      if (evt.data?.type === "carrier-update" && evt.data?.code === code) {
+        handle(evt.data.payload as Partial<CarrierWorkerSyncPayload>);
       }
     };
   }

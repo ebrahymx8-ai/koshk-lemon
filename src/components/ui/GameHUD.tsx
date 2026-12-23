@@ -45,12 +45,14 @@ interface GameHUDProps {
   voiceStatus: VoiceStatus;
   nearbyVoicePeers: NearbyVoicePeer[];
   showMobileControls: boolean;
+  carrierEnabled: boolean;
   moveIconScale: number;
   pickIconScale: number;
   roundEnded: boolean;
   toasts: FloatingToast[];
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   onSelectBranch: (branchId: BranchId) => void;
+  onToggleCarrier: () => void;
   onMoveIconScaleChange: (scale: number) => void;
   onPickIconScaleChange: (scale: number) => void;
   onKickPlayer: (playerId: string) => void;
@@ -141,12 +143,14 @@ export function GameHUD({
   voiceStatus,
   nearbyVoicePeers,
   showMobileControls,
+  carrierEnabled,
   moveIconScale,
   pickIconScale,
   roundEnded,
   toasts,
   mobileInputRef,
   onSelectBranch,
+  onToggleCarrier,
   onMoveIconScaleChange,
   onPickIconScaleChange,
   onKickPlayer,
@@ -441,6 +445,44 @@ export function GameHUD({
                     room?.mode === "firebase" ? "bg-emerald-300" : "bg-amber-300"
                   }`}
                 />
+              </button>
+
+              {/* Lemon Carrier Worker Toggle (delivery only: mountain -> kiosk, no cutting/squeezing/money) */}
+              <button
+                type="button"
+                onClick={onToggleCarrier}
+                className={`flex w-full cursor-pointer items-center justify-between rounded-2xl border-2 px-4 py-2.5 text-right text-sm font-black shadow transition active:scale-98 ${
+                  carrierEnabled
+                    ? "border-orange-300 bg-orange-500 text-white hover:bg-orange-600"
+                    : "border-orange-200 bg-orange-50 text-orange-950 hover:bg-orange-100"
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <span>🚶</span>
+                  <span className="flex flex-col leading-tight">
+                    <span>
+                      {carrierEnabled
+                        ? "عامل نقل الليمون: يعمل"
+                        : "عامل نقل الليمون: متوقف"}
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold ${
+                        carrierEnabled ? "text-orange-100" : "text-orange-700"
+                      }`}
+                    >
+                      نقل خام فقط (بدون تقطيع أو عصر)
+                    </span>
+                  </span>
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
+                    carrierEnabled
+                      ? "bg-white/25 text-white"
+                      : "bg-orange-200 text-orange-900"
+                  }`}
+                >
+                  {carrierEnabled ? "مفعّل" : "تشغيل"}
+                </span>
               </button>
 
               {/* Proximity Voice Mic Toggle */}

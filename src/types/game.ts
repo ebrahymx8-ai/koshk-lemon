@@ -178,6 +178,23 @@ export interface VoiceSignalMessage {
   createdAt: number;
 }
 
+export type CarrierWorkerPhase =
+  | "idle"
+  | "to_mountain"
+  | "carrying"
+  | "to_kiosk"
+  | "placing";
+
+export interface CarrierWorkerSyncPayload {
+  enabled: boolean;
+  phase: CarrierWorkerPhase;
+  position: [number, number, number];
+  rotationY: number;
+  carryingCount: number;
+  pickNonce: number;
+  updatedAt: number;
+}
+
 export interface RoomState {
   code: string;
   mode: "firebase" | "local";
@@ -187,6 +204,7 @@ export interface RoomState {
   kickedPlayerIds?: string[];
   processedTxIds?: string[];
   activeBranchId: BranchId;
+  carrierEnabled?: boolean;
   sharedBalance: number;
   cupsServed: number;
   lemonPileCount: number;

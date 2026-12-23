@@ -204,12 +204,12 @@ export const SHOP_ITEMS: ShopItem[] = [
   {
     id: "worker_gatherer",
     category: "staff",
-    name: "عامل جلب ليمون من الجبل",
-    description: "يجلب الليمون تلقائياً من الجبل ويحافظ على امتلاء المخزون والوعاء.",
+    name: "عامل نقل الليمون من الجبل",
+    description: "يمشي بهدوء بين الجبل والكشك لنقل الليمون الخام فقط، بدون تقطيع أو عصر أو بيع.",
     price: 200,
-    icon: "🏃",
+    icon: "🚶",
     accent: "#f97316",
-    effectLabel: "توريد ليمون تلقائي",
+    effectLabel: "نقل ليمون خام فقط",
   },
   {
     id: "worker_prep",

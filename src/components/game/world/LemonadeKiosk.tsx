@@ -473,7 +473,6 @@ export function LemonadeKiosk({
   const hasLoudspeaker = ownedUpgrades.includes("loudspeaker");
   const hasPrepWorker = ownedUpgrades.includes("worker_prep");
   const hasCashierWorker = ownedUpgrades.includes("worker_cashier");
-  const hasGathererWorker = ownedUpgrades.includes("worker_gatherer");
 
   useEffect(() => {
     if (chopAnimNonce !== lastChopRef.current) {
@@ -998,14 +997,6 @@ export function LemonadeKiosk({
           shirtColor="#ef4444"
           capColor="#dc2626"
           phaseOffset={1.6}
-        />
-      )}
-      {hasGathererWorker && (
-        <HelperWorkerNPC
-          position={[-2.1, 0, -5.2]}
-          shirtColor="#f97316"
-          capColor="#ea580c"
-          phaseOffset={3.1}
         />
       )}
     </group>
