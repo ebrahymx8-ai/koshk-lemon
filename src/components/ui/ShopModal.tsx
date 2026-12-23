@@ -449,9 +449,9 @@ export function ShopModal({
                       <div className="flex shrink-0 flex-col items-stretch gap-1.5 sm:items-end">
                         {isSelectedBranch ? (
                           <span className="inline-flex items-center justify-center rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-slate-950 shadow sm:text-sm">
-                            ✓ الحي النشط حالياً
+                            ✓ الفرع النشط حالياً
                           </span>
-                        ) : (
+                        ) : bState.unlocked ? (
                           <button
                             type="button"
                             onClick={() => onSelectBranch(def.id)}
@@ -459,23 +459,21 @@ export function ShopModal({
                           >
                             📍 اختيار هذا الفرع
                           </button>
-                        )}
-
-                        {!bState.unlocked && (
+                        ) : (
                           <>
                             <button
                               type="button"
                               disabled={!canOpen}
                               onClick={() => onUnlockBranch(def.id)}
-                              className={`rounded-xl px-4 py-1.5 text-xs font-black shadow transition ${
+                              className={`rounded-xl px-4 py-2 text-xs font-black shadow transition sm:text-sm ${
                                 canOpen
                                   ? "cursor-pointer bg-gradient-to-b from-emerald-400 to-emerald-600 text-white hover:brightness-105 active:scale-95"
                                   : "cursor-not-allowed bg-slate-300 text-slate-600"
                               }`}
                             >
                               {canOpen
-                                ? `فتح كشك تلقائي (${def.openCost} ريال)`
-                                : `كشك تلقائي (${def.openCost} ريال)`}
+                                ? `🔓 شراء وفتح (${def.openCost} ريال)`
+                                : `🔒 مقفل (${def.openCost} ريال)`}
                             </button>
                             {!canOpen && (
                               <span className="text-center text-[11px] font-extrabold text-red-600 sm:text-left">

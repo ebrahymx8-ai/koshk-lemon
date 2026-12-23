@@ -57,6 +57,7 @@ interface FirstPersonControllerProps {
   pickAnimNonce: number;
   pourAnimNonce: number;
   moveSpeed: number;
+  dropKeyCode: string;
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   dropPosRef: React.MutableRefObject<[number, number, number]>;
   placementPreviewRef: React.MutableRefObject<MachinePlacementPreview>;
@@ -175,6 +176,7 @@ export function FirstPersonController({
   pickAnimNonce,
   pourAnimNonce,
   moveSpeed,
+  dropKeyCode,
   mobileInputRef,
   dropPosRef,
   placementPreviewRef,
@@ -241,15 +243,25 @@ export function FirstPersonController({
     }
   }, [uiModalOpen]);
 
-  // Keyboard & mouse click bindings
+  // Keyboard & mouse click bindings (ignores shortcuts inside input/textarea/contentEditable)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (uiModalOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
       const code = e.code;
       keysRef.current[code] = true;
+      const isDropKey =
+        code === dropKeyCode || (dropKeyCode === "KeyQ" && code === "KeyG");
       if (code === "KeyE" && !e.repeat) {
         onTriggerInteract();
-      } else if ((code === "KeyQ" || code === "KeyG") && !e.repeat) {
+      } else if (isDropKey && !e.repeat) {
         onTriggerDrop();
       } else if (code === "KeyR" && !e.repeat) {
         onRotatePlacement();
@@ -289,7 +301,14 @@ export function FirstPersonController({
       window.removeEventListener("wheel", onWheel);
       window.removeEventListener("blur", onBlur);
     };
-  }, [uiModalOpen, equippedGearId, onTriggerInteract, onTriggerDrop, onRotatePlacement]);
+  }, [
+    uiModalOpen,
+    equippedGearId,
+    dropKeyCode,
+    onTriggerInteract,
+    onTriggerDrop,
+    onRotatePlacement,
+  ]);
 
   useFrame((state, delta) => {
     const cam = state.camera;

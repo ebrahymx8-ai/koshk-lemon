@@ -13,10 +13,12 @@ import {
   getJuiceAddonDef,
   getShopItem,
 } from "@/lib/shopCatalog";
+import { formatKeyCodeLabel } from "@/lib/roomService";
 import { requestLandscapeFullscreen } from "@/components/ui/MobileLandscapeGuard";
 import type {
   AddonStockMap,
   BranchId,
+  BranchesMap,
   CustomerOrderInfo,
   DayPhase,
   FloatingToast,
@@ -38,6 +40,7 @@ interface GameHUDProps {
   maxPitcherMl: number;
   kioskLevel: number;
   activeBranchId: BranchId;
+  branches: BranchesMap;
   timeOfDay: DayPhase;
   activeCustomersCount: number;
   maxActiveCustomers: number;
@@ -61,13 +64,17 @@ interface GameHUDProps {
   showMobileControls: boolean;
   moveIconScale: number;
   pickIconScale: number;
+  dropKeyCode: string;
   roundEnded: boolean;
   toasts: FloatingToast[];
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   onSelectBranch: (branchId: BranchId) => void;
+  onUnlockBranch: (branchId: BranchId) => void;
   onToggleCupAddon: (addonId: JuiceAddonId) => void;
   onMoveIconScaleChange: (scale: number) => void;
   onPickIconScaleChange: (scale: number) => void;
+  onDropKeyCodeChange: (code: string) => void;
+  onResetDropKeyCode: () => void;
   onKickPlayer: (playerId: string) => void;
   onOpenShop: () => void;
   onOpenWorkshop: () => void;
@@ -159,6 +166,7 @@ export function GameHUD({
   maxPitcherMl,
   kioskLevel,
   activeBranchId,
+  branches,
   timeOfDay,
   activeCustomersCount,
   maxActiveCustomers,
@@ -182,13 +190,17 @@ export function GameHUD({
   showMobileControls,
   moveIconScale,
   pickIconScale,
+  dropKeyCode,
   roundEnded,
   toasts,
   mobileInputRef,
   onSelectBranch,
+  onUnlockBranch,
   onToggleCupAddon,
   onMoveIconScaleChange,
   onPickIconScaleChange,
+  onDropKeyCodeChange,
+  onResetDropKeyCode,
   onKickPlayer,
   onOpenShop,
   onOpenWorkshop,
@@ -212,7 +224,9 @@ export function GameHUD({
     y: 0,
   });
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const [capturingDropKey, setCapturingDropKey] = useState<boolean>(false);
   const isMenuVisible = menuOpen && !uiModalOpen;
+  const dropKeyLabel = formatKeyCodeLabel(dropKeyCode);
 
   const activeBranch = getBranchDef(activeBranchId);
   const isHost = Boolean(room && room.hostId === localPlayerId);
@@ -256,17 +270,41 @@ export function GameHUD({
     mobileInputRef.current.right = false;
   };
 
-  // Close menu with Escape key on desktop
+  // Close menu with Escape key on desktop (or capture custom drop keybind when listening)
   useEffect(() => {
     if (!isMenuVisible) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (capturingDropKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.code === "Escape") {
+          setCapturingDropKey(false);
+          return;
+        }
+        // Ignore modifier-only keys
+        if (
+          e.code === "ShiftLeft" ||
+          e.code === "ShiftRight" ||
+          e.code === "ControlLeft" ||
+          e.code === "ControlRight" ||
+          e.code === "AltLeft" ||
+          e.code === "AltRight" ||
+          e.code === "MetaLeft" ||
+          e.code === "MetaRight"
+        ) {
+          return;
+        }
+        onDropKeyCodeChange(e.code);
+        setCapturingDropKey(false);
+        return;
+      }
       if (e.code === "Escape") {
         setMenuOpen(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMenuVisible]);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [isMenuVisible, capturingDropKey, onDropKeyCodeChange]);
 
   // Clear active touch inputs safely when modals/menu open or touch controls hide
   useEffect(() => {
@@ -441,40 +479,82 @@ export function GameHUD({
                 )}
               </div>
 
-              {/* Active District / Branch Switcher */}
-              <div className="shrink-0 space-y-1 rounded-2xl border-2 border-emerald-200 bg-emerald-50/60 p-2 [@media(max-height:500px)]:p-1.5">
+              {/* Scrollable 20 Saudi Regional Branches List (touch-pan-y, buy locked with real balance, switch unlocked) */}
+              <div className="shrink-0 space-y-1.5 rounded-2xl border-2 border-emerald-200 bg-emerald-50/70 p-2 [@media(max-height:500px)]:p-1.5">
                 <div className="flex items-center justify-between text-[11px] font-black text-emerald-950">
-                  <span>📍 اختيار الحي والفرع</span>
+                  <span>🗺️ فروع المملكة ({openBranchesCount}/{BRANCH_DEFINITIONS.length})</span>
                   <span className="text-[10px] font-bold text-emerald-700">
-                    السعر ×{activeBranch.priceMultiplier} • زبائن ×{activeBranch.customerRate}
+                    سعر ×{activeBranch.priceMultiplier} • زبائن ×{activeBranch.customerRate}
                   </span>
                 </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {BRANCH_DEFINITIONS.map((b) => {
+                <div
+                  style={{ touchAction: "pan-y", WebkitOverflowScrolling: "touch" }}
+                  className="max-h-52 space-y-1 overflow-y-auto overscroll-contain pr-0.5 touch-pan-y [@media(max-height:500px)]:max-h-36"
+                >
+                  {BRANCH_DEFINITIONS.map((b, idx) => {
+                    const bState = branches[b.id];
+                    const unlocked = Boolean(bState?.unlocked);
                     const selected = b.id === activeBranchId;
+                    const canBuy = !unlocked && balance >= b.openCost;
                     return (
-                      <button
+                      <div
                         key={b.id}
-                        type="button"
-                        onClick={() => onSelectBranch(b.id)}
-                        className={`flex cursor-pointer flex-col items-center rounded-xl border-2 px-1 py-1 text-center transition active:scale-95 [@media(max-height:500px)]:py-0.5 ${
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-2 py-1.5 text-[11px] transition ${
                           selected
-                            ? "border-emerald-500 bg-emerald-600 text-white shadow"
-                            : "border-emerald-200 bg-white text-slate-800 hover:bg-emerald-50"
+                            ? "border-emerald-500 bg-emerald-600 text-white shadow-xs"
+                            : unlocked
+                              ? "border-emerald-200 bg-white text-slate-900"
+                              : "border-slate-200 bg-slate-50/95 text-slate-700"
                         }`}
                       >
-                        <span className="text-sm leading-none">{b.icon}</span>
-                        <span className="mt-0.5 text-[11px] font-black leading-tight">
-                          {b.name}
-                        </span>
-                        <span
-                          className={`text-[9px] font-bold ${
-                            selected ? "text-emerald-100" : "text-slate-500"
-                          }`}
-                        >
-                          ×{b.priceMultiplier} سعر
-                        </span>
-                      </button>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 font-black leading-tight">
+                            <span className="text-[10px] opacity-75">{idx + 1}.</span>
+                            <span>{b.icon}</span>
+                            <span className="truncate">{b.name}</span>
+                          </div>
+                          <div
+                            className={`mt-0.5 text-[9px] font-bold ${
+                              selected ? "text-emerald-100" : "text-slate-500"
+                            }`}
+                          >
+                            سعر ×{b.priceMultiplier} • زبائن ×{b.customerRate} (طابور{" "}
+                            {b.maxActiveCustomers})
+                          </div>
+                        </div>
+
+                        {selected ? (
+                          <span className="shrink-0 rounded-lg bg-white/25 px-2 py-1 text-[10px] font-black text-white">
+                            ✓ نشط
+                          </span>
+                        ) : unlocked ? (
+                          <button
+                            type="button"
+                            onClick={() => onSelectBranch(b.id)}
+                            className="shrink-0 cursor-pointer rounded-lg bg-sky-600 px-2.5 py-1 text-[10px] font-black text-white transition hover:bg-sky-500 active:scale-95"
+                          >
+                            اختيار
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!canBuy}
+                            onClick={() => onUnlockBranch(b.id)}
+                            className={`shrink-0 rounded-lg px-2 py-1 text-[10px] font-black transition ${
+                              canBuy
+                                ? "cursor-pointer bg-amber-400 text-slate-950 shadow-xs hover:bg-amber-300 active:scale-95"
+                                : "cursor-not-allowed bg-slate-200 text-slate-500"
+                            }`}
+                            title={
+                              canBuy
+                                ? `شراء وفتح ${b.name}`
+                                : `ينقصك ${Math.max(0, b.openCost - balance)} ريال`
+                            }
+                          >
+                            {canBuy ? `🔓 شراء (${b.openCost})` : `🔒 ${b.openCost} ر`}
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -621,6 +701,41 @@ export function GameHUD({
                     🔊 تفعيل صوت اللاعبين (فك الحظر)
                   </button>
                 )}
+              </div>
+
+              {/* Settings: Desktop Drop Keybind Customization (PC) */}
+              <div className="shrink-0 space-y-1.5 rounded-2xl border-2 border-indigo-200 bg-indigo-50/70 p-2.5">
+                <div className="flex items-center justify-between text-xs font-black text-indigo-950">
+                  <span>⌨️ زر الإسقاط (للكمبيوتر)</span>
+                  <kbd className="rounded-lg border border-indigo-300 bg-white px-2 py-0.5 font-mono text-xs font-black text-indigo-800 shadow-2xs">
+                    {dropKeyLabel}
+                  </kbd>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCapturingDropKey((prev) => !prev)}
+                    className={`flex-1 cursor-pointer rounded-xl px-2.5 py-1.5 text-[11px] font-black transition active:scale-95 ${
+                      capturingDropKey
+                        ? "animate-pulse bg-amber-400 text-slate-950 shadow"
+                        : "bg-indigo-600 text-white hover:bg-indigo-500"
+                    }`}
+                  >
+                    {capturingDropKey
+                      ? "اضغط أي حرف الآن... (Esc للإلغاء)"
+                      : `تغيير حرف الإسقاط (الحالي: ${dropKeyLabel})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCapturingDropKey(false);
+                      onResetDropKeyCode();
+                    }}
+                    className="shrink-0 cursor-pointer rounded-xl bg-slate-200 px-2.5 py-1.5 text-[10px] font-black text-slate-700 hover:bg-slate-300"
+                  >
+                    إعادة ضبط
+                  </button>
+                </div>
               </div>
 
               {/* Settings: Mobile Touch Icon Sizes (Move Joystick & Pick/Interact) */}
@@ -1261,12 +1376,14 @@ export function GameHUD({
                     className="cursor-pointer rounded-2xl border-2 border-orange-300 bg-orange-500/95 px-3 py-2 text-xs font-black text-white shadow-lg transition hover:bg-orange-600 active:scale-95"
                     title={
                       heldItem.type !== "none"
-                        ? "ترك العنصر على الأرض (Q أو G)"
-                        : "إرجاع الغرض إلى طاولة الأغراض (Q أو G)"
+                        ? `ترك العنصر على الأرض (${dropKeyLabel})`
+                        : `إرجاع الغرض إلى طاولة الأغراض (${dropKeyLabel})`
                     }
                   >
                     ⬇️ {heldItem.type !== "none" ? "ترك" : "إرجاع"}{" "}
-                    <kbd className="rounded bg-black/20 px-1 font-mono">Q</kbd>
+                    <kbd className="rounded bg-black/20 px-1 font-mono">
+                      {dropKeyLabel}
+                    </kbd>
                   </button>
                 )}
             </>

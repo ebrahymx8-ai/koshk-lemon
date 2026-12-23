@@ -56,6 +56,7 @@ interface GameSceneProps {
   activeTool: PlayerToolKind;
   pickAnimNonce: number;
   moveSpeed: number;
+  dropKeyCode: string;
   aimHit: RawAimHit | null;
   uiModalOpen: boolean;
   chopAnimNonce: number;
@@ -100,6 +101,7 @@ export function GameScene({
   activeTool,
   pickAnimNonce,
   moveSpeed,
+  dropKeyCode,
   aimHit,
   uiModalOpen,
   chopAnimNonce,
@@ -220,6 +222,7 @@ export function GameScene({
           pickAnimNonce={pickAnimNonce}
           pourAnimNonce={pourAnimNonce}
           moveSpeed={moveSpeed}
+          dropKeyCode={dropKeyCode}
           mobileInputRef={mobileInputRef}
           dropPosRef={dropPosRef}
           placementPreviewRef={placementPreviewRef}

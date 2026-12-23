@@ -50,7 +50,27 @@ export interface ShopItem {
   effectLabel: string;
 }
 
-export type BranchId = "al_awali" | "al_aziziyah" | "batha_quraish";
+export type BranchId =
+  | "al_awali"
+  | "al_aziziyah"
+  | "batha_quraish"
+  | "jeddah_obhur"
+  | "jeddah_tahlia"
+  | "taif_shafa"
+  | "madinah_central"
+  | "madinah_awali"
+  | "yanbu_royal"
+  | "riyadh_olaya"
+  | "riyadh_boulevard"
+  | "dammam_waterfront"
+  | "khobar_corniche"
+  | "ahsa_hofuf"
+  | "abha_soudah"
+  | "khamis_waha"
+  | "baha_raghadan"
+  | "tabuk_murooj"
+  | "hail_muntazah"
+  | "qassim_buraidah";
 
 export type DayPhase = "day" | "sunset" | "night";
 
@@ -225,6 +245,7 @@ export interface RoomState {
   kickedPlayerIds?: string[];
   processedTxIds?: string[];
   activeBranchId: BranchId;
+  unlockedBranches?: BranchId[];
   timeOfDay: DayPhase;
   tableLightingOwned: boolean;
   seatingOwned: boolean;
@@ -263,6 +284,7 @@ export interface LocalSaveSnapshot {
   purchasedGear?: PurchasedGearMap;
   kioskLevel: number;
   activeBranchId: BranchId;
+  unlockedBranches?: BranchId[];
   branches: BranchesMap;
   tableLightingOwned?: boolean;
   seatingOwned?: boolean;

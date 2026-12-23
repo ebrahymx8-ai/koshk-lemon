@@ -9,6 +9,7 @@ import {
 } from "firebase/firestore";
 import { getFirebaseDb, isFirebaseConfigured } from "@/lib/firebase";
 import {
+  BRANCH_DEFINITIONS,
   DEFAULT_ACTIVE_BRANCH_ID,
   INITIAL_LEMON_PILE,
   MAX_ROOM_PLAYERS,
@@ -19,6 +20,7 @@ import {
   normalizeAddonList,
   sanitizeOwnedUpgrades,
 } from "@/lib/shopCatalog";
+import { getUnlockedBranchIds, isValidBranchId } from "@/lib/branchConfig";
 import type {
   AddonStockMap,
   BranchId,
@@ -39,6 +41,8 @@ const LOCAL_STORAGE_PREFIX = "koshk-lemon-room:";
 const LOCAL_SAVE_KEY = "koshk-lemon-local-save-v3";
 const LEGACY_LOCAL_SAVE_KEY = "koshk-lemon-local-save-v2";
 const TOUCH_SCALE_STORAGE_KEY = "koshk-lemon-touch-scale-v1";
+const DROP_KEYBIND_STORAGE_KEY = "koshk-lemon-drop-keybind-v1";
+export const DEFAULT_DROP_KEY_CODE = "KeyQ";
 const BROADCAST_CHANNEL_NAME = "koshk-lemon-rooms-v1";
 const PRESENCE_CHANNEL_NAME = "koshk-lemon-presence-v1";
 const VOICE_SIGNAL_CHANNEL_NAME = "koshk-lemon-voice-signals-v1";
@@ -187,24 +191,84 @@ export function writeTouchScaleSettings(settings: TouchScaleSettings): void {
   }
 }
 
-export function normalizeBranches(input?: Partial<Record<string, unknown>>): BranchesMap {
+export function readDropKeyCode(): string {
+  if (typeof window === "undefined") return DEFAULT_DROP_KEY_CODE;
+  try {
+    const raw = window.localStorage.getItem(DROP_KEYBIND_STORAGE_KEY);
+    if (!raw || raw.trim().length === 0) return DEFAULT_DROP_KEY_CODE;
+    return raw.trim();
+  } catch {
+    return DEFAULT_DROP_KEY_CODE;
+  }
+}
+
+export function writeDropKeyCode(code: string): void {
+  if (typeof window === "undefined") return;
+  const clean = (code ?? "").trim() || DEFAULT_DROP_KEY_CODE;
+  try {
+    window.localStorage.setItem(DROP_KEYBIND_STORAGE_KEY, clean);
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function formatKeyCodeLabel(code: string): string {
+  if (!code) return "Q";
+  if (code.startsWith("Key") && code.length === 4) return code.slice(3).toUpperCase();
+  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
+  if (code === "Space") return "Space";
+  if (code === "Backspace") return "Bksp";
+  return code.slice(0, 6);
+}
+
+export function normalizeBranches(
+  input?: Partial<Record<string, unknown>>,
+  unlockedBranches?: unknown[]
+): BranchesMap {
   const base = createInitialBranches();
-  if (!input || typeof input !== "object") return base;
-  const src = input as Partial<
-    Record<
-      string,
-      { unlocked?: boolean; level?: number; hasWorker?: boolean } | undefined
-    >
-  >;
-  // Backward-compatible mapping from legacy branch keys
-  const awaliSrc = src.al_awali ?? src.north_street;
-  const aziziyahSrc = src.al_aziziyah ?? src.east_district;
-  const bathaSrc = src.batha_quraish ?? src.station_branch;
-  return {
-    al_awali: { ...base.al_awali, ...(awaliSrc ?? {}), unlocked: true },
-    al_aziziyah: { ...base.al_aziziyah, ...(aziziyahSrc ?? {}) },
-    batha_quraish: { ...base.batha_quraish, ...(bathaSrc ?? {}) },
-  };
+  const src =
+    input && typeof input === "object"
+      ? (input as Partial<
+          Record<
+            string,
+            { unlocked?: boolean; level?: number; hasWorker?: boolean } | undefined
+          >
+        >)
+      : {};
+
+  const unlockedSet = new Set<BranchId>([DEFAULT_ACTIVE_BRANCH_ID]);
+  if (Array.isArray(unlockedBranches)) {
+    for (const id of unlockedBranches) {
+      if (isValidBranchId(id)) unlockedSet.add(id);
+    }
+  }
+
+  for (const def of BRANCH_DEFINITIONS) {
+    // Backward-compatible legacy keys for original 3 branches
+    const legacyFallback =
+      def.id === "al_awali"
+        ? src.north_street
+        : def.id === "al_aziziyah"
+          ? src.east_district
+          : def.id === "batha_quraish"
+            ? src.station_branch
+            : undefined;
+    const rawEntry = src[def.id] ?? legacyFallback;
+    const isUnlocked =
+      def.id === DEFAULT_ACTIVE_BRANCH_ID ||
+      unlockedSet.has(def.id) ||
+      Boolean(rawEntry?.unlocked);
+    const level =
+      typeof rawEntry?.level === "number"
+        ? Math.max(1, Math.min(5, Math.floor(rawEntry.level)))
+        : 1;
+    base[def.id] = {
+      unlocked: isUnlocked,
+      level,
+      hasWorker: false,
+    };
+  }
+  return base;
 }
 
 function normalizePlayer(raw: Partial<RoomPlayer>, fallbackIndex: number): RoomPlayer {
@@ -398,7 +462,15 @@ export function readLocalSave(): LocalSaveSnapshot | null {
       const parsed = JSON.parse(rawV3) as Partial<LocalSaveSnapshot>;
       const ownedUpgrades = sanitizeOwnedUpgrades(parsed.ownedUpgrades);
       const seatingLevel = getSeatingLevel(ownedUpgrades);
-      return {
+        const branches = normalizeBranches(
+          parsed.branches as Record<string, unknown>,
+          parsed.unlockedBranches
+        );
+        const rawActive = normalizeActiveBranchId(parsed.activeBranchId);
+        const safeActive = branches[rawActive]?.unlocked
+          ? rawActive
+          : DEFAULT_ACTIVE_BRANCH_ID;
+        return {
         balance: typeof parsed.balance === "number" ? Math.max(0, parsed.balance) : 0,
         cupsServed:
           typeof parsed.cupsServed === "number" ? Math.max(0, parsed.cupsServed) : 0,
@@ -412,8 +484,9 @@ export function readLocalSave(): LocalSaveSnapshot | null {
           typeof parsed.kioskLevel === "number"
             ? Math.max(1, Math.min(5, parsed.kioskLevel))
             : 1,
-        activeBranchId: normalizeActiveBranchId(parsed.activeBranchId),
-        branches: normalizeBranches(parsed.branches as Record<string, unknown>),
+        activeBranchId: safeActive,
+        unlockedBranches: getUnlockedBranchIds(branches),
+        branches,
         tableLightingOwned: ownedUpgrades.includes("table_lighting"),
         seatingOwned: seatingLevel > 0,
         seatingLevel,
@@ -482,6 +555,14 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
     Boolean(raw.tableLightingOwned) && ownedUpgrades.includes("table_lighting");
   const seatingOwned =
     Boolean(raw.seatingOwned || derivedSeatingLevel > 0) && derivedSeatingLevel > 0;
+  const normalizedBranches = normalizeBranches(
+    raw.branches as Record<string, unknown>,
+    raw.unlockedBranches
+  );
+  const candidateActive = normalizeActiveBranchId(raw.activeBranchId);
+  const safeActiveBranch = normalizedBranches[candidateActive]?.unlocked
+    ? candidateActive
+    : DEFAULT_ACTIVE_BRANCH_ID;
   const room: RoomState = {
     code: normalizeRoomCode(raw.code ?? "0000"),
     mode: raw.mode === "firebase" ? "firebase" : "local",
@@ -489,7 +570,8 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
     closed: Boolean(raw.closed),
     kickedPlayerIds: Array.isArray(raw.kickedPlayerIds) ? raw.kickedPlayerIds : [],
     processedTxIds: Array.isArray(raw.processedTxIds) ? raw.processedTxIds.slice(-80) : [],
-    activeBranchId: normalizeActiveBranchId(raw.activeBranchId),
+    activeBranchId: safeActiveBranch,
+    unlockedBranches: getUnlockedBranchIds(normalizedBranches),
     timeOfDay: normalizeDayPhase(raw.timeOfDay),
     tableLightingOwned,
     seatingOwned,
@@ -506,7 +588,7 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
       playerIds.size > 0 ? playerIds : undefined
     ),
     kioskLevel: typeof raw.kioskLevel === "number" ? raw.kioskLevel : 1,
-    branches: normalizeBranches(raw.branches as Record<string, unknown>),
+    branches: normalizedBranches,
     players,
     updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
   };
@@ -584,6 +666,8 @@ export async function createRoom(
 
   const seedOwned = sanitizeOwnedUpgrades(seedState?.ownedUpgrades);
   const seedSeatingLevel = getSeatingLevel(seedOwned);
+  const seedBranches = normalizeBranches(seedState?.branches as Record<string, unknown>);
+  const seedActive = normalizeActiveBranchId(seedState?.activeBranchId);
   const initialRoom: RoomState = {
     code,
     mode: isFirebaseConfigured ? "firebase" : "local",
@@ -591,7 +675,10 @@ export async function createRoom(
     closed: false,
     kickedPlayerIds: [],
     processedTxIds: [],
-    activeBranchId: normalizeActiveBranchId(seedState?.activeBranchId),
+    activeBranchId: seedBranches[seedActive]?.unlocked
+      ? seedActive
+      : DEFAULT_ACTIVE_BRANCH_ID,
+    unlockedBranches: getUnlockedBranchIds(seedBranches),
     timeOfDay: normalizeDayPhase(seedState?.timeOfDay),
     tableLightingOwned: seedOwned.includes("table_lighting"),
     seatingOwned: seedSeatingLevel > 0,
@@ -603,7 +690,7 @@ export async function createRoom(
     ownedUpgrades: seedOwned,
     purchasedGear: normalizePurchasedGear(seedOwned, seedState?.purchasedGear),
     kioskLevel: seedState?.kioskLevel ?? 1,
-    branches: normalizeBranches(seedState?.branches as Record<string, unknown>),
+    branches: seedBranches,
     players: [host],
     updatedAt: now,
   };
@@ -1151,6 +1238,7 @@ export interface EconomyTransactionInput {
   purchasedGear?: PurchasedGearMap;
   kioskLevel?: number;
   branches?: BranchesMap;
+  unlockedBranches?: BranchId[];
   addonStock?: AddonStockMap;
 }
 
@@ -1188,6 +1276,12 @@ export async function applyRoomEconomyTransaction(
       : current.purchasedGear;
 
     const nextSeatingLevel = getSeatingLevel(mergedUpgrades);
+    const nextBranches = txInput.branches
+      ? normalizeBranches(
+          txInput.branches as Record<string, unknown>,
+          txInput.unlockedBranches
+        )
+      : current.branches;
     return {
       ...current,
       sharedBalance: Math.max(0, Math.round(rawNextBalance)),
@@ -1205,7 +1299,8 @@ export async function applyRoomEconomyTransaction(
         typeof txInput.kioskLevel === "number"
           ? Math.max(current.kioskLevel, txInput.kioskLevel)
           : current.kioskLevel,
-      branches: txInput.branches ?? current.branches,
+      branches: nextBranches,
+      unlockedBranches: getUnlockedBranchIds(nextBranches),
       addonStock: txInput.addonStock
         ? normalizeAddonStock(txInput.addonStock)
         : current.addonStock,
@@ -1257,6 +1352,7 @@ export async function syncRoomProgress(
       | "purchasedGear"
       | "kioskLevel"
       | "activeBranchId"
+      | "unlockedBranches"
       | "timeOfDay"
       | "addonStock"
       | "branches"

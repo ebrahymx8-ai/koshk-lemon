@@ -33,6 +33,7 @@ import {
   normalizeAddonList,
 } from "@/lib/shopCatalog";
 import {
+  DEFAULT_DROP_KEY_CODE,
   HEARTBEAT_INTERVAL_MS,
   applyRoomEconomyTransaction,
   clampIconScale,
@@ -40,12 +41,14 @@ import {
   connectRoomListener,
   createLocalPlayerId,
   createRoom,
+  formatKeyCodeLabel,
   joinRoom,
   kickPlayerFromRoom,
   leaveRoom,
   normalizePurchasedGear,
   normalizeRoomCode,
   pruneStalePlayers,
+  readDropKeyCode,
   readLocalSave,
   readTouchScaleSettings,
   sendPlayerHeartbeat,
@@ -54,11 +57,13 @@ import {
   subscribeToRoom,
   syncRoomProgress,
   updatePlayerPresence,
+  writeDropKeyCode,
   writeLocalSave,
   writeTouchScaleSettings,
   type EconomyTransactionInput,
   type PlayerPresencePayload,
 } from "@/lib/roomService";
+import { getUnlockedBranchIds } from "@/lib/branchConfig";
 import {
   DEFAULT_PROXIMITY_DISTANCE,
   ProximityVoiceManager,
@@ -211,9 +216,10 @@ export function KoshkLemonGame() {
   );
   const hydratedRef = useRef<boolean>(false);
 
-  // Persisted mobile touch icon scale settings (0.75..1.5)
+  // Persisted mobile touch icon scale settings (0.75..1.5) & desktop drop keybind
   const [moveIconScale, setMoveIconScale] = useState<number>(1);
   const [pickIconScale, setPickIconScale] = useState<number>(1);
+  const [dropKeyCode, setDropKeyCode] = useState<string>(DEFAULT_DROP_KEY_CODE);
 
   // Core loop & dropped items state
   const [heldItem, setHeldItem] = useState<HeldItem>({ type: "none", count: 0 });
@@ -324,6 +330,7 @@ export function KoshkLemonGame() {
       const touchScales = readTouchScaleSettings();
       setMoveIconScale(touchScales.moveIconScale);
       setPickIconScale(touchScales.pickIconScale);
+      setDropKeyCode(readDropKeyCode());
       const saved = readLocalSave();
       if (saved) {
         setBalance(saved.balance);
@@ -367,6 +374,7 @@ export function KoshkLemonGame() {
       purchasedGear,
       kioskLevel,
       activeBranchId,
+      unlockedBranches: getUnlockedBranchIds(branches),
       branches,
       tableLightingOwned: ownedUpgrades.includes("table_lighting"),
       seatingOwned: getSeatingLevel(ownedUpgrades) > 0,
@@ -915,6 +923,7 @@ export function KoshkLemonGame() {
           | "purchasedGear"
           | "kioskLevel"
           | "activeBranchId"
+          | "unlockedBranches"
           | "timeOfDay"
           | "addonStock"
           | "branches"
@@ -2084,20 +2093,44 @@ export function KoshkLemonGame() {
     pushToast(`⛺ تمت ترقية الكشك إلى المستوى ${nextLevel}!`, "gold");
   }, [kioskLevel, balance, muted, pushToast, commitEconomyTransaction]);
 
-  // Select active district branch (updates cup pricing & customer queue rate immediately and syncs to Firestore)
+  // Select active Saudi regional branch (only unlocked branches can be activated; synced to Firestore without scene reload)
   const handleSelectBranch = useCallback(
     (branchId: BranchId) => {
       const def = getBranchDef(branchId);
+      if (!branches[branchId]?.unlocked) {
+        playGameSound("error", muted);
+        pushToast(`🔒 اشترِ فرع ${def.name} أولاً (${def.openCost} ريال)`, "warn");
+        return;
+      }
       setActiveBranchId(branchId);
       syncIfInRoom({ activeBranchId: branchId });
       playGameSound("pick", muted);
       pushToast(
-        `${def.icon} فرع ${def.name} (${def.tierLabel}) — السعر ×${def.priceMultiplier} • الزبائن ×${def.customerRate}`,
+        `${def.icon} ${def.name} — السعر ×${def.priceMultiplier} • الزبائن ×${def.customerRate}`,
         "gold"
       );
     },
-    [muted, pushToast, syncIfInRoom]
+    [branches, muted, pushToast, syncIfInRoom]
   );
+
+  // Desktop drop keybind customization (persisted in localStorage, applied immediately)
+  const handleDropKeyCodeChange = useCallback(
+    (code: string) => {
+      const clean = (code ?? "").trim() || DEFAULT_DROP_KEY_CODE;
+      setDropKeyCode(clean);
+      writeDropKeyCode(clean);
+      playGameSound("pick", muted);
+      pushToast(`⌨️ تم تعيين زر الإسقاط إلى (${formatKeyCodeLabel(clean)})`, "info");
+    },
+    [muted, pushToast]
+  );
+
+  const handleResetDropKeyCode = useCallback(() => {
+    setDropKeyCode(DEFAULT_DROP_KEY_CODE);
+    writeDropKeyCode(DEFAULT_DROP_KEY_CODE);
+    playGameSound("pick", muted);
+    pushToast("⌨️ تمت إعادة زر الإسقاط إلى الافتراضي (Q)", "info");
+  }, [muted, pushToast]);
 
   // Mobile touch icon scale handlers (immediate visual apply + localStorage persistence)
   const handleMoveIconScaleChange = useCallback(
@@ -2139,10 +2172,11 @@ export function KoshkLemonGame() {
         transactionId: `branch-unlock-${branchId}-${Date.now()}`,
         balanceDelta: -def.openCost,
         branches: nextBranches,
+        unlockedBranches: getUnlockedBranchIds(nextBranches),
       });
 
       playGameSound("buy", muted);
-      pushToast(`🗺️ تم فتح ${def.name} في الحي!`, "gold");
+      pushToast(`🗺️ تم شراء وفتح ${def.name}! يمكنك اختياره الآن`, "gold");
     },
     [branches, balance, muted, pushToast, commitEconomyTransaction]
   );
@@ -2218,6 +2252,7 @@ export function KoshkLemonGame() {
       timeOfDay: "day",
       addonStock: freshStock,
       activeBranchId: DEFAULT_ACTIVE_BRANCH_ID,
+      unlockedBranches: getUnlockedBranchIds(freshBranches),
       branches: freshBranches,
     });
     pushToast("🔄 تمت إعادة الضبط إلى البداية (0 ريال)", "info");
@@ -2440,6 +2475,7 @@ export function KoshkLemonGame() {
         activeTool={activeTool}
         pickAnimNonce={pickAnimNonce}
         moveSpeed={moveSpeed}
+        dropKeyCode={dropKeyCode}
         aimHit={aimHit}
         uiModalOpen={uiModalOpen}
         chopAnimNonce={chopAnimNonce}
@@ -2470,6 +2506,7 @@ export function KoshkLemonGame() {
         maxPitcherMl={maxPitcherMl}
         kioskLevel={kioskLevel}
         activeBranchId={activeBranchId}
+        branches={branches}
         timeOfDay={timeOfDay}
         activeCustomersCount={customers.length}
         maxActiveCustomers={maxQueueSize}
@@ -2493,13 +2530,17 @@ export function KoshkLemonGame() {
         showMobileControls={showMobileControls}
         moveIconScale={moveIconScale}
         pickIconScale={pickIconScale}
+        dropKeyCode={dropKeyCode}
         roundEnded={roundEnded}
         toasts={toasts}
         mobileInputRef={mobileInputRef}
         onSelectBranch={handleSelectBranch}
+        onUnlockBranch={handleUnlockBranch}
         onToggleCupAddon={handleToggleCupAddon}
         onMoveIconScaleChange={handleMoveIconScaleChange}
         onPickIconScaleChange={handlePickIconScaleChange}
+        onDropKeyCodeChange={handleDropKeyCodeChange}
+        onResetDropKeyCode={handleResetDropKeyCode}
         onKickPlayer={(targetId) => {
           void handleKickPlayer(targetId);
         }}
