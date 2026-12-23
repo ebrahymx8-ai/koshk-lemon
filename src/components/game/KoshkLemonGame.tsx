@@ -6,9 +6,13 @@ import {
   CUP_JUICE_COST_ML,
   DEFAULT_ACTIVE_BRANCH_ID,
   INITIAL_LEMON_PILE,
+  JUICE_ADDONS,
   MAX_BRANCH_LEVEL,
   MAX_KIOSK_LEVEL,
+  createInitialAddonStock,
   createInitialBranches,
+  doAddonsMatchOrder,
+  getAddonsOrderBonusPrice,
   getAvailableSeatCount,
   getBranchDef,
   getBranchMaxQueueSize,
@@ -18,6 +22,7 @@ import {
   getCupSellPrice,
   getCustomerPatienceBonusSec,
   getCustomerSpawnIntervalMs,
+  getJuiceAddonDef,
   getJuicePerLemonMl,
   getJuicerBatchSize,
   getKioskLevelDef,
@@ -25,6 +30,7 @@ import {
   getPlayerMoveSpeed,
   getSeatingLevel,
   getShopItem,
+  normalizeAddonList,
 } from "@/lib/shopCatalog";
 import {
   HEARTBEAT_INTERVAL_MS,
@@ -74,6 +80,7 @@ import { RoomModal, type RoomExitNotice } from "@/components/ui/RoomModal";
 import { RoundEndModal } from "@/components/ui/RoundEndModal";
 import { MobileLandscapeGuard } from "@/components/ui/MobileLandscapeGuard";
 import type {
+  AddonStockMap,
   BranchId,
   BranchesMap,
   CarrierWorkerSyncPayload,
@@ -83,6 +90,7 @@ import type {
   FloatingToast,
   HeldItem,
   InteractTarget,
+  JuiceAddonId,
   MobileInputState,
   NearbyVoicePeer,
   PrepStationState,
@@ -134,6 +142,7 @@ const INITIAL_CUSTOMERS: CustomerOrderInfo[] = [
     slotIndex: 1,
     seatIndex: null,
     seated: false,
+    requestedAddons: ["ice"],
     patience: 100,
     maxPatienceSec: 42,
     arrived: false,
@@ -147,6 +156,7 @@ const INITIAL_CUSTOMERS: CustomerOrderInfo[] = [
     slotIndex: 2,
     seatIndex: null,
     seated: false,
+    requestedAddons: [],
     patience: 100,
     maxPatienceSec: 45,
     arrived: false,
@@ -154,6 +164,25 @@ const INITIAL_CUSTOMERS: CustomerOrderInfo[] = [
     tipBonus: 0,
   },
 ];
+
+function generateRequestedAddons(seq: number, stock: AddonStockMap): JuiceAddonId[] {
+  // ~30% plain orders so players are never soft-locked when supplies run low
+  const mod = seq % 10;
+  if (mod === 0 || mod === 4 || mod === 7) {
+    return [];
+  }
+  const allIds = JUICE_ADDONS.map((a) => a.id);
+  const inStockIds = allIds.filter((id) => (stock[id] ?? 0) > 0);
+  const pool = inStockIds.length > 0 ? inStockIds : allIds;
+
+  const first = pool[seq % pool.length];
+  // ~30% request 2 distinct add-ons
+  if ((mod === 2 || mod === 6 || mod === 9) && pool.length >= 2) {
+    const second = pool[(seq + 1 + (seq % (pool.length - 1))) % pool.length];
+    return normalizeAddonList([first, second]);
+  }
+  return [first];
+}
 
 function getDroppedItemLabel(item: DroppedItem): string {
   switch (item.itemType) {
@@ -180,6 +209,9 @@ export function KoshkLemonGame() {
     DEFAULT_ACTIVE_BRANCH_ID
   );
   const [branches, setBranches] = useState<BranchesMap>(() => createInitialBranches());
+  const [addonStock, setAddonStock] = useState<AddonStockMap>(() =>
+    createInitialAddonStock()
+  );
   const hydratedRef = useRef<boolean>(false);
 
   // Persisted mobile touch icon scale settings (0.75..1.5)
@@ -246,6 +278,7 @@ export function KoshkLemonGame() {
   const prepRef = useRef<PrepStationState>(prep);
   const customersRef = useRef<CustomerOrderInfo[]>(customers);
   const lemonPileRef = useRef<number>(lemonPileCount);
+  const addonStockRef = useRef<AddonStockMap>(addonStock);
   const carrierSyncRef = useRef<CarrierWorkerSyncPayload>({
     enabled: false,
     phase: "idle",
@@ -306,6 +339,9 @@ export function KoshkLemonGame() {
         if (saved.timeOfDay) {
           setTimeOfDay(saved.timeOfDay);
         }
+        if (saved.addonStock) {
+          setAddonStock(saved.addonStock);
+        }
         setBranches(saved.branches);
         roundStartedAtRef.current = saved.roundStartedAt ?? Date.now();
         if (saved.lemonPileCount <= 0 && saved.lastRoundSummary) {
@@ -336,6 +372,7 @@ export function KoshkLemonGame() {
       tableLightingOwned: ownedUpgrades.includes("table_lighting"),
       seatingOwned: getSeatingLevel(ownedUpgrades) > 0,
       seatingLevel: getSeatingLevel(ownedUpgrades),
+      addonStock,
       timeOfDay,
       roundStartedAt: roundStartedAtRef.current || Date.now(),
       lastRoundSummary: roundSummary,
@@ -349,6 +386,7 @@ export function KoshkLemonGame() {
     kioskLevel,
     activeBranchId,
     branches,
+    addonStock,
     timeOfDay,
     roundSummary,
   ]);
@@ -377,6 +415,10 @@ export function KoshkLemonGame() {
   useEffect(() => {
     lemonPileRef.current = lemonPileCount;
   }, [lemonPileCount]);
+
+  useEffect(() => {
+    addonStockRef.current = addonStock;
+  }, [addonStock]);
 
   const pushToast = useCallback(
     (text: string, tone: FloatingToast["tone"] = "info") => {
@@ -450,6 +492,7 @@ export function KoshkLemonGame() {
       setActiveBranchId(updated.activeBranchId);
       setCarrierEnabled(Boolean(updated.carrierEnabled));
       setTimeOfDay(updated.timeOfDay);
+      setAddonStock(updated.addonStock);
       setBranches(updated.branches);
     });
     return unsubscribe;
@@ -658,7 +701,8 @@ export function KoshkLemonGame() {
       }
       const pose = playerPoseRef.current;
       const syncMeta = heldSyncRef.current;
-      const heldKey = `${syncMeta.heldItem.type}:${syncMeta.heldItem.count}:${syncMeta.tool}:${syncMeta.equippedGearId ?? ""}`;
+      const addonsKey = (syncMeta.heldItem.addons ?? []).join(",");
+      const heldKey = `${syncMeta.heldItem.type}:${syncMeta.heldItem.count}:${addonsKey}:${syncMeta.tool}:${syncMeta.equippedGearId ?? ""}`;
       const now = Date.now();
       const posDelta = Number.isNaN(lastSentX)
         ? Infinity
@@ -783,6 +827,7 @@ export function KoshkLemonGame() {
           | "activeBranchId"
           | "carrierEnabled"
           | "timeOfDay"
+          | "addonStock"
           | "branches"
         >
       >
@@ -958,6 +1003,7 @@ export function KoshkLemonGame() {
         const seq = customerSeqRef.current++;
         const template = CUSTOMER_PALETTE[seq % CUSTOMER_PALETTE.length];
         const patienceSec = 36 + (seq % 8) + patienceBonusSec;
+        const requestedAddons = generateRequestedAddons(seq, addonStockRef.current);
         return [
           ...prev,
           {
@@ -967,6 +1013,7 @@ export function KoshkLemonGame() {
             slotIndex: freeSlot ?? seq % 9,
             seatIndex: assignedSeat,
             seated: assignedSeat !== null,
+            requestedAddons,
             patience: 100,
             maxPatienceSec: patienceSec,
             arrived: false,
@@ -1152,17 +1199,32 @@ export function KoshkLemonGame() {
         }
       }
 
-      // 2. Cashier ONLY sells to an actual arrived waiting customer when real pitcher juice >= 1 cup!
+      // 2. Cashier ONLY sells to an actual arrived waiting customer when real juice & requested add-on stock exist!
       if (hasCashier && prepRef.current.pitcherJuiceMl >= CUP_JUICE_COST_ML) {
+        const currStock = addonStockRef.current;
         const waitingCustomer = customersRef.current.find(
           (c) =>
             c.status === "waiting" &&
             c.arrived &&
-            !servedCustomerIdsRef.current.has(c.id)
+            !servedCustomerIdsRef.current.has(c.id) &&
+            c.requestedAddons.every((a) => (currStock[a] ?? 0) >= 1)
         );
         if (waitingCustomer) {
           servedCustomerIdsRef.current.add(waitingCustomer.id);
-          const earned = Math.round(cupSellPrice * (hasManager ? 1.25 : 1));
+          const nextStock: AddonStockMap = { ...currStock };
+          for (const a of waitingCustomer.requestedAddons) {
+            nextStock[a] = Math.max(0, (nextStock[a] ?? 0) - 1);
+          }
+          addonStockRef.current = nextStock;
+          setAddonStock(nextStock);
+
+          const addonsBonus = getAddonsOrderBonusPrice(
+            waitingCustomer.requestedAddons,
+            activeBranchId
+          );
+          const earned = Math.round(
+            (cupSellPrice + addonsBonus) * (hasManager ? 1.25 : 1)
+          );
           const txId = `cashier-sale-${waitingCustomer.id}`;
 
           setPrep((prev) => ({
@@ -1177,9 +1239,10 @@ export function KoshkLemonGame() {
               transactionId: txId,
               balanceDelta: earned,
               cupsServedDelta: 1,
+              addonStock: nextStock,
             })
           ) {
-            pushToast(`💵 الكاشير سلّم كوباً إلى ${waitingCustomer.name} (+${earned} ريال)`, "gold");
+            pushToast(`💵 الكاشير سلّم طلباً مطابقاً إلى ${waitingCustomer.name} (+${earned} ريال)`, "gold");
             playGameSound("coin", muted);
           }
         }
@@ -1190,6 +1253,7 @@ export function KoshkLemonGame() {
   }, [
     isHostOrSolo,
     ownedUpgrades,
+    activeBranchId,
     juicePerLemonMl,
     maxPitcherMl,
     cupSellPrice,
@@ -1200,7 +1264,51 @@ export function KoshkLemonGame() {
     roundEnded,
   ]);
 
-  // Global keyboard shortcuts (B = Shop, U = 3D Workshop, M = Room, V = Mic Mute/Unmute)
+  // Toggle a custom juice add-on onto the currently held lemonade cup (Keys 1-4 or HUD pill tap)
+  const handleToggleCupAddon = useCallback(
+    (addonId: JuiceAddonId) => {
+      if (shopOpen || workshopOpen || roomModalOpen || endModalOpen || roundEnded) {
+        return;
+      }
+      if (heldItem.type !== "lemonade_cup") return;
+      const def = getJuiceAddonDef(addonId);
+      const currentAddons = normalizeAddonList(heldItem.addons);
+      if (currentAddons.includes(addonId)) {
+        const nextAddons = currentAddons.filter((id) => id !== addonId);
+        setHeldItem({ ...heldItem, addons: nextAddons });
+        playGameSound("pick", muted);
+        pushToast(`تمت إزالة ${def.icon} ${def.name} من الكوب`, "info");
+        return;
+      }
+
+      if ((addonStock[addonId] ?? 0) <= 0) {
+        playGameSound("error", muted);
+        pushToast(
+          `نفد مخزون ${def.icon} ${def.name}! اشترِ تعبئة من المتجر ← إضافات العصير`,
+          "warn"
+        );
+        return;
+      }
+
+      const nextAddons = normalizeAddonList([...currentAddons, addonId]);
+      setHeldItem({ ...heldItem, addons: nextAddons });
+      playGameSound("pick", muted);
+      pushToast(`تمت إضافة ${def.icon} ${def.name} إلى الكوب!`, "lemon");
+    },
+    [
+      shopOpen,
+      workshopOpen,
+      roomModalOpen,
+      endModalOpen,
+      roundEnded,
+      heldItem,
+      addonStock,
+      muted,
+      pushToast,
+    ]
+  );
+
+  // Global keyboard shortcuts (B = Shop, U = 3D Workshop, M = Room, V = Mic, 1-4 = Cup Add-ons)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
@@ -1220,11 +1328,19 @@ export function KoshkLemonGame() {
         setRoomModalOpen((prev) => !prev);
       } else if (e.code === "KeyV" && !e.repeat) {
         setMicMuted((prev) => !prev);
+      } else if (e.code === "Digit1" && !e.repeat) {
+        handleToggleCupAddon("ice");
+      } else if (e.code === "Digit2" && !e.repeat) {
+        handleToggleCupAddon("mint");
+      } else if (e.code === "Digit3" && !e.repeat) {
+        handleToggleCupAddon("extra_sugar");
+      } else if (e.code === "Digit4" && !e.repeat) {
+        handleToggleCupAddon("lemon_slice");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [handleToggleCupAddon]);
 
   // Drop currently held item in front of the player, or return held purchased gear to the Gear Table (Q / G)
   const handleTriggerDrop = useCallback(() => {
@@ -1661,10 +1777,10 @@ export function KoshkLemonGame() {
           ...prev,
           pitcherJuiceMl: Math.max(0, prev.pitcherJuiceMl - CUP_JUICE_COST_ML),
         }));
-        setHeldItem({ type: "lemonade_cup", count: 1 });
+        setHeldItem({ type: "lemonade_cup", count: 1, addons: [] });
         setPourAnimNonce((n) => n + 1);
         playGameSound("pour", muted);
-        pushToast("🥤 كوب عصير جاهز! سلّمه للزبون", "lemon");
+        pushToast("🥤 كوب جاهز! أضف الإضافات المطلوبة (1-4) ثم سلّمه", "lemon");
         break;
       }
 
@@ -1677,6 +1793,67 @@ export function KoshkLemonGame() {
         );
         if (!targetCustomer) return;
 
+        // Strict Custom Add-ons Validation: reject mismatched cups without paying and keep anger/patience ticking!
+        const usedAddons = normalizeAddonList(heldItem.addons);
+        const validation = doAddonsMatchOrder(
+          usedAddons,
+          targetCustomer.requestedAddons
+        );
+        if (!validation.matches) {
+          playGameSound("error", muted);
+          setCustomers((prev) =>
+            prev.map((c) =>
+              c.id === servedId
+                ? { ...c, patience: Math.max(1, c.patience - 6) }
+                : c
+            )
+          );
+          if (validation.missing.length > 0) {
+            const missingLabels = validation.missing
+              .map((id) => {
+                const d = getJuiceAddonDef(id);
+                return `${d.icon} ${d.name}`;
+              })
+              .join(" + ");
+            pushToast(`❌ الطلب ناقص! الزبون يطلب: ${missingLabels}`, "warn");
+          } else {
+            const extraLabels = validation.extra
+              .map((id) => {
+                const d = getJuiceAddonDef(id);
+                return `${d.icon} ${d.name}`;
+              })
+              .join(" + ");
+            pushToast(
+              targetCustomer.requestedAddons.length === 0
+                ? "❌ الزبون يطلب عصيراً سادة بدون إضافات!"
+                : `❌ إضافات زائدة لم يطلبها الزبون: ${extraLabels}`,
+              "warn"
+            );
+          }
+          return;
+        }
+
+        // Ensure real stock exists for every used add-on before finalizing sale
+        const currStock = addonStockRef.current;
+        for (const a of usedAddons) {
+          if ((currStock[a] ?? 0) < 1) {
+            const d = getJuiceAddonDef(a);
+            playGameSound("error", muted);
+            pushToast(`❌ نفد مخزون ${d.icon} ${d.name}! اشترِ تعبئة من المتجر`, "warn");
+            return;
+          }
+        }
+
+        const nextStock: AddonStockMap = { ...currStock };
+        for (const a of usedAddons) {
+          nextStock[a] = Math.max(0, (nextStock[a] ?? 0) - 1);
+        }
+        addonStockRef.current = nextStock;
+        setAddonStock(nextStock);
+
+        const addonsBonus = getAddonsOrderBonusPrice(usedAddons, activeBranchId);
+        const finalPrice = cupSellPrice + addonsBonus;
+
         servedCustomerIdsRef.current.add(servedId);
         const txId = `sale-${servedId}-${getPlayerId()}`;
 
@@ -1685,12 +1862,13 @@ export function KoshkLemonGame() {
         setCustomers((prev) => prev.filter((c) => c.id !== servedId));
         commitEconomyTransaction({
           transactionId: txId,
-          balanceDelta: cupSellPrice,
+          balanceDelta: finalPrice,
           cupsServedDelta: 1,
+          addonStock: nextStock,
         });
 
         playGameSound("coin", muted);
-        pushToast(`💰 تم تسليم العصير! +${cupSellPrice} ريال`, "gold");
+        pushToast(`💰 طلب مطابق تماماً! +${finalPrice} ريال`, "gold");
         break;
       }
 
@@ -1768,10 +1946,37 @@ export function KoshkLemonGame() {
     juicePerLemonMl,
     maxPitcherMl,
     customers,
+    activeBranchId,
     cupSellPrice,
     syncIfInRoom,
     commitEconomyTransaction,
   ]);
+
+  // Refill custom juice add-on supply pack via single-source idempotent economy transaction
+  const handleRefillAddon = useCallback(
+    (addonId: JuiceAddonId) => {
+      const def = getJuiceAddonDef(addonId);
+      if (balance < def.refillCost) {
+        playGameSound("error", muted);
+        pushToast(`ينقصك ${def.refillCost - balance} ريال لتعبئة ${def.name}`, "warn");
+        return;
+      }
+      const nextStock: AddonStockMap = {
+        ...addonStockRef.current,
+        [addonId]: (addonStockRef.current[addonId] ?? 0) + def.refillAmount,
+      };
+      addonStockRef.current = nextStock;
+      setAddonStock(nextStock);
+      commitEconomyTransaction({
+        transactionId: `refill-${addonId}-${Date.now()}`,
+        balanceDelta: -def.refillCost,
+        addonStock: nextStock,
+      });
+      playGameSound("buy", muted);
+      pushToast(`🧊 تمت تعبئة +${def.refillAmount} من ${def.icon} ${def.name}!`, "gold");
+    },
+    [balance, muted, pushToast, commitEconomyTransaction]
+  );
 
   // Shop purchase handler
   const handleBuyItem = useCallback(
@@ -1788,6 +1993,24 @@ export function KoshkLemonGame() {
       const nextGear = normalizePurchasedGear(nextUpgrades, purchasedGear);
       setOwnedUpgrades(nextUpgrades);
       setPurchasedGear(nextGear);
+
+      // Buying add-on gear also stocks +15 free starter supplies of that ingredient
+      let nextStock: AddonStockMap | undefined;
+      if (itemId === "addon_ice" || itemId === "addon_mint" || itemId === "addon_honey") {
+        const mapped: JuiceAddonId =
+          itemId === "addon_ice"
+            ? "ice"
+            : itemId === "addon_mint"
+              ? "mint"
+              : "extra_sugar";
+        nextStock = {
+          ...addonStockRef.current,
+          [mapped]: (addonStockRef.current[mapped] ?? 0) + 15,
+        };
+        addonStockRef.current = nextStock;
+        setAddonStock(nextStock);
+      }
+
       if (itemId === "worker_gatherer") {
         setCarrierEnabled(true);
         syncIfInRoom({ carrierEnabled: true });
@@ -1797,6 +2020,7 @@ export function KoshkLemonGame() {
         balanceDelta: -item.price,
         ownedUpgrades: nextUpgrades,
         purchasedGear: nextGear,
+        addonStock: nextStock,
       });
 
       playGameSound("buy", muted);
@@ -1961,11 +2185,14 @@ export function KoshkLemonGame() {
     localProcessedTxRef.current.clear();
     servedCustomerIdsRef.current.clear();
     const freshBranches = createInitialBranches();
+    const freshStock = createInitialAddonStock();
     setBalance(0);
     setCupsServed(0);
     setLemonPileCount(INITIAL_LEMON_PILE);
     setOwnedUpgrades([]);
     setPurchasedGear({});
+    setAddonStock(freshStock);
+    addonStockRef.current = freshStock;
     setKioskLevel(1);
     setCarrierEnabled(false);
     setTimeOfDay("day");
@@ -1994,6 +2221,7 @@ export function KoshkLemonGame() {
       kioskLevel: 1,
       carrierEnabled: false,
       timeOfDay: "day",
+      addonStock: freshStock,
       activeBranchId: DEFAULT_ACTIVE_BRANCH_ID,
       branches: freshBranches,
     });
@@ -2014,6 +2242,7 @@ export function KoshkLemonGame() {
       activeBranchId,
       carrierEnabled,
       timeOfDay,
+      addonStock,
       branches,
     });
     if (res.ok && res.room) {
@@ -2032,6 +2261,7 @@ export function KoshkLemonGame() {
     activeBranchId,
     carrierEnabled,
     timeOfDay,
+    addonStock,
     branches,
     pushToast,
   ]);
@@ -2054,6 +2284,7 @@ export function KoshkLemonGame() {
       setActiveBranchId(res.room.activeBranchId);
       setCarrierEnabled(Boolean(res.room.carrierEnabled));
       setTimeOfDay(res.room.timeOfDay);
+      setAddonStock(res.room.addonStock);
       setBranches(res.room.branches);
       pushToast(`👥 انضممت إلى الغرفة #${res.room.code}`, "info");
       return null;
@@ -2138,6 +2369,11 @@ export function KoshkLemonGame() {
     pushToast("🍋 بدأت جولة جديدة بـ 100,000 ليمونة!", "gold");
   }, [pushToast, syncIfInRoom]);
 
+  const aimedCustomer = useMemo(() => {
+    if (aimHit?.station !== "customer" || !aimHit.customerId) return null;
+    return customers.find((c) => c.id === aimHit.customerId) ?? null;
+  }, [aimHit, customers]);
+
   const uiModalOpen =
     shopOpen || workshopOpen || roomModalOpen || endModalOpen || portraitBlocked;
 
@@ -2203,6 +2439,8 @@ export function KoshkLemonGame() {
         cupSellPrice={cupSellPrice}
         openBranchesCount={openBranchesCount}
         heldItem={heldItem}
+        addonStock={addonStock}
+        aimedCustomer={aimedCustomer}
         equippedGearId={equippedGearId}
         carryLimit={carryLimit}
         interactTarget={interactTarget}
@@ -2222,6 +2460,7 @@ export function KoshkLemonGame() {
         mobileInputRef={mobileInputRef}
         onSelectBranch={handleSelectBranch}
         onToggleCarrier={handleToggleCarrier}
+        onToggleCupAddon={handleToggleCupAddon}
         onMoveIconScaleChange={handleMoveIconScaleChange}
         onPickIconScaleChange={handlePickIconScaleChange}
         onKickPlayer={(targetId) => {
@@ -2258,9 +2497,11 @@ export function KoshkLemonGame() {
         kioskLevel={kioskLevel}
         activeBranchId={activeBranchId}
         branches={branches}
+        addonStock={addonStock}
         roomCode={room?.code ?? null}
         onSelectBranch={handleSelectBranch}
         onBuyItem={handleBuyItem}
+        onRefillAddon={handleRefillAddon}
         onUpgradeKiosk={handleUpgradeKiosk}
         onUnlockBranch={handleUnlockBranch}
         onUpgradeBranch={handleUpgradeBranch}

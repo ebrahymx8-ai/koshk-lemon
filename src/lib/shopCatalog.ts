@@ -6,7 +6,10 @@ import {
   normalizeActiveBranchId,
 } from "@/lib/branchConfig";
 import type {
+  AddonStockMap,
   BranchId,
+  JuiceAddonDefinition,
+  JuiceAddonId,
   KioskLevelDefinition,
   ShopCategory,
   ShopItem,
@@ -28,6 +31,104 @@ export const BASE_CUP_PRICE_SAR = 10;
 export const MAX_ROOM_PLAYERS = 3;
 export const MAX_KIOSK_LEVEL = 5;
 export const MAX_BRANCH_LEVEL = 5;
+
+export const JUICE_ADDONS: JuiceAddonDefinition[] = [
+  {
+    id: "ice",
+    name: "ثلج",
+    icon: "🧊",
+    keyHint: "1",
+    refillCost: 15,
+    refillAmount: 12,
+    orderPriceBonus: 3,
+    accent: "#38bdf8",
+  },
+  {
+    id: "mint",
+    name: "نعناع",
+    icon: "🌿",
+    keyHint: "2",
+    refillCost: 20,
+    refillAmount: 12,
+    orderPriceBonus: 4,
+    accent: "#22c55e",
+  },
+  {
+    id: "extra_sugar",
+    name: "سكر إضافي",
+    icon: "🍯",
+    keyHint: "3",
+    refillCost: 15,
+    refillAmount: 12,
+    orderPriceBonus: 3,
+    accent: "#f59e0b",
+  },
+  {
+    id: "lemon_slice",
+    name: "شريحة ليمون",
+    icon: "🍋",
+    keyHint: "4",
+    refillCost: 10,
+    refillAmount: 12,
+    orderPriceBonus: 2,
+    accent: "#eab308",
+  },
+];
+
+export function createInitialAddonStock(): AddonStockMap {
+  return {
+    ice: 6,
+    mint: 5,
+    extra_sugar: 5,
+    lemon_slice: 8,
+  };
+}
+
+export function getJuiceAddonDef(id: JuiceAddonId): JuiceAddonDefinition {
+  return JUICE_ADDONS.find((a) => a.id === id) ?? JUICE_ADDONS[0];
+}
+
+export function normalizeAddonList(addons?: JuiceAddonId[]): JuiceAddonId[] {
+  if (!Array.isArray(addons)) return [];
+  const valid = new Set<JuiceAddonId>();
+  for (const a of addons) {
+    if (a === "ice" || a === "mint" || a === "extra_sugar" || a === "lemon_slice") {
+      valid.add(a);
+    }
+  }
+  return JUICE_ADDONS.map((d) => d.id).filter((id) => valid.has(id));
+}
+
+export function doAddonsMatchOrder(
+  cupAddons: JuiceAddonId[] | undefined,
+  requestedAddons: JuiceAddonId[]
+): { matches: boolean; missing: JuiceAddonId[]; extra: JuiceAddonId[] } {
+  const cupSet = new Set(normalizeAddonList(cupAddons));
+  const reqSet = new Set(normalizeAddonList(requestedAddons));
+  const missing: JuiceAddonId[] = [];
+  const extra: JuiceAddonId[] = [];
+
+  for (const r of reqSet) {
+    if (!cupSet.has(r)) missing.push(r);
+  }
+  for (const c of cupSet) {
+    if (!reqSet.has(c)) extra.push(c);
+  }
+  return { matches: missing.length === 0 && extra.length === 0, missing, extra };
+}
+
+export function getAddonsOrderBonusPrice(
+  addons: JuiceAddonId[],
+  activeBranchId: BranchId = DEFAULT_ACTIVE_BRANCH_ID
+): number {
+  const baseSum = normalizeAddonList(addons).reduce(
+    (sum, id) => sum + getJuiceAddonDef(id).orderPriceBonus,
+    0
+  );
+  if (baseSum <= 0) return 0;
+  const branch = getBranchDef(activeBranchId);
+  return Math.round(baseSum * branch.priceMultiplier);
+}
 
 export function formatLemonCount(count: number): string {
   return Math.max(0, Math.floor(count)).toLocaleString("en-US");

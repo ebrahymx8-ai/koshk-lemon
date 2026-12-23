@@ -12,11 +12,14 @@ import {
   DEFAULT_ACTIVE_BRANCH_ID,
   INITIAL_LEMON_PILE,
   MAX_ROOM_PLAYERS,
+  createInitialAddonStock,
   createInitialBranches,
   getSeatingLevel,
   normalizeActiveBranchId,
+  normalizeAddonList,
 } from "@/lib/shopCatalog";
 import type {
+  AddonStockMap,
   BranchId,
   BranchesMap,
   CarrierWorkerSyncPayload,
@@ -235,6 +238,23 @@ export function normalizeDayPhase(value: unknown): DayPhase {
   return "day";
 }
 
+export function normalizeAddonStock(input?: Partial<AddonStockMap> | null): AddonStockMap {
+  const base = createInitialAddonStock();
+  if (!input || typeof input !== "object") return base;
+  return {
+    ice: typeof input.ice === "number" ? Math.max(0, Math.floor(input.ice)) : base.ice,
+    mint: typeof input.mint === "number" ? Math.max(0, Math.floor(input.mint)) : base.mint,
+    extra_sugar:
+      typeof input.extra_sugar === "number"
+        ? Math.max(0, Math.floor(input.extra_sugar))
+        : base.extra_sugar,
+    lemon_slice:
+      typeof input.lemon_slice === "number"
+        ? Math.max(0, Math.floor(input.lemon_slice))
+        : base.lemon_slice,
+  };
+}
+
 export function readLocalSave(): LocalSaveSnapshot | null {
   if (typeof window === "undefined") return null;
   try {
@@ -264,6 +284,7 @@ export function readLocalSave(): LocalSaveSnapshot | null {
         tableLightingOwned: ownedUpgrades.includes("table_lighting"),
         seatingOwned: seatingLevel > 0,
         seatingLevel,
+        addonStock: normalizeAddonStock(parsed.addonStock),
         timeOfDay: normalizeDayPhase(parsed.timeOfDay),
         roundStartedAt:
           typeof parsed.roundStartedAt === "number" ? parsed.roundStartedAt : undefined,
@@ -342,6 +363,7 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
     tableLightingOwned,
     seatingOwned,
     seatingLevel: seatingOwned ? derivedSeatingLevel : 0,
+    addonStock: normalizeAddonStock(raw.addonStock),
     sharedBalance: typeof raw.sharedBalance === "number" ? raw.sharedBalance : 0,
     cupsServed: typeof raw.cupsServed === "number" ? raw.cupsServed : 0,
     lemonPileCount:
@@ -406,6 +428,7 @@ export async function createRoom(
     activeBranchId: BranchId;
     carrierEnabled?: boolean;
     timeOfDay?: DayPhase;
+    addonStock?: AddonStockMap;
     branches: BranchesMap;
   }
 ): Promise<RoomActionResult> {
@@ -436,6 +459,7 @@ export async function createRoom(
     tableLightingOwned: seedOwned.includes("table_lighting"),
     seatingOwned: seedSeatingLevel > 0,
     seatingLevel: seedSeatingLevel,
+    addonStock: normalizeAddonStock(seedState?.addonStock),
     sharedBalance: seedState?.balance ?? 0,
     cupsServed: seedState?.cupsServed ?? 0,
     lemonPileCount: seedState?.lemonPileCount ?? INITIAL_LEMON_PILE,
@@ -568,6 +592,7 @@ export async function joinRoom(
       tableLightingOwned: false,
       seatingOwned: false,
       seatingLevel: 0,
+      addonStock: createInitialAddonStock(),
       sharedBalance: 0,
       cupsServed: 0,
       lemonPileCount: INITIAL_LEMON_PILE,
@@ -994,6 +1019,7 @@ export interface EconomyTransactionInput {
   purchasedGear?: PurchasedGearMap;
   kioskLevel?: number;
   branches?: BranchesMap;
+  addonStock?: AddonStockMap;
 }
 
 /**
@@ -1048,6 +1074,9 @@ export async function applyRoomEconomyTransaction(
           ? Math.max(current.kioskLevel, txInput.kioskLevel)
           : current.kioskLevel,
       branches: txInput.branches ?? current.branches,
+      addonStock: txInput.addonStock
+        ? normalizeAddonStock(txInput.addonStock)
+        : current.addonStock,
       processedTxIds: [...processed.slice(-79), txInput.transactionId],
       updatedAt: now,
     };
@@ -1098,6 +1127,7 @@ export async function syncRoomProgress(
       | "activeBranchId"
       | "carrierEnabled"
       | "timeOfDay"
+      | "addonStock"
       | "branches"
     >
   >
@@ -1253,7 +1283,11 @@ export async function updatePlayerPresence(
     rotationY: Math.round(rotationY * 100) / 100,
     moving,
     micMuted,
-    heldItem: { type: heldItem.type, count: heldItem.count },
+    heldItem: {
+      type: heldItem.type,
+      count: heldItem.count,
+      addons: normalizeAddonList(heldItem.addons),
+    },
     tool,
     equippedGearId,
     pickNonce,
@@ -1308,7 +1342,13 @@ export function subscribeRoomPresence(
       ...raw,
       velocity,
       moving: Boolean(raw.moving),
-      heldItem: raw.heldItem ?? { type: "none", count: 0 },
+      heldItem: raw.heldItem
+        ? {
+            type: raw.heldItem.type,
+            count: raw.heldItem.count,
+            addons: normalizeAddonList(raw.heldItem.addons),
+          }
+        : { type: "none", count: 0, addons: [] },
       tool: raw.tool ?? "none",
       equippedGearId: raw.equippedGearId ?? null,
       pickNonce: typeof raw.pickNonce === "number" ? raw.pickNonce : 0,

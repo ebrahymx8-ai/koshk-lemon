@@ -110,11 +110,20 @@ function RemotePlayerAvatar({
       );
       const visualSpeed = dt > 0.0001 ? movedDist / dt : 0;
 
-      // Feed live speed, held item, equipped gear, tool & pickNonce straight into the procedural character model ref
+      // Feed live speed, held item, cup add-on bitmask, equipped gear, tool & pickNonce straight into character ref
       const anim = animStateRef.current;
       anim.speed = visualSpeed;
       anim.heldType = live.heldItem?.type ?? "none";
       anim.heldCount = live.heldItem?.count ?? 0;
+      const addons = live.heldItem?.addons;
+      let mask = 0;
+      if (Array.isArray(addons)) {
+        if (addons.includes("ice")) mask |= 1;
+        if (addons.includes("mint")) mask |= 2;
+        if (addons.includes("extra_sugar")) mask |= 4;
+        if (addons.includes("lemon_slice")) mask |= 8;
+      }
+      anim.cupAddonsMask = mask;
       anim.tool = live.tool ?? "none";
       anim.hasEquippedGear = Boolean(equippedGearId || live.equippedGearId);
       anim.pickNonce = live.pickNonce ?? 0;

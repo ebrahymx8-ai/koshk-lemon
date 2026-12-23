@@ -4,19 +4,25 @@ import { useEffect, useRef, useState } from "react";
 import {
   BRANCH_DEFINITIONS,
   INITIAL_LEMON_PILE,
+  JUICE_ADDONS,
   MAX_ROOM_PLAYERS,
+  doAddonsMatchOrder,
   formatCompactLemonCount,
   formatLemonCount,
   getBranchDef,
+  getJuiceAddonDef,
   getShopItem,
 } from "@/lib/shopCatalog";
 import { requestLandscapeFullscreen } from "@/components/ui/MobileLandscapeGuard";
 import type {
+  AddonStockMap,
   BranchId,
+  CustomerOrderInfo,
   DayPhase,
   FloatingToast,
   HeldItem,
   InteractTarget,
+  JuiceAddonId,
   MobileInputState,
   NearbyVoicePeer,
   RoomState,
@@ -38,6 +44,8 @@ interface GameHUDProps {
   cupSellPrice: number;
   openBranchesCount: number;
   heldItem: HeldItem;
+  addonStock: AddonStockMap;
+  aimedCustomer: CustomerOrderInfo | null;
   equippedGearId: ShopItemId | null;
   carryLimit: number;
   interactTarget: InteractTarget | null;
@@ -57,6 +65,7 @@ interface GameHUDProps {
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   onSelectBranch: (branchId: BranchId) => void;
   onToggleCarrier: () => void;
+  onToggleCupAddon: (addonId: JuiceAddonId) => void;
   onMoveIconScaleChange: (scale: number) => void;
   onPickIconScaleChange: (scale: number) => void;
   onKickPlayer: (playerId: string) => void;
@@ -115,8 +124,12 @@ function getHeldLabel(
       return `🍋 ليمون طازج (${held.count}/${carryLimit})`;
     case "cut_lemon":
       return `🔪 أنصاف ليمون مقطّع (${held.count})`;
-    case "lemonade_cup":
-      return `🥤 كوب عصير ليمون جاهز (${held.count})`;
+    case "lemonade_cup": {
+      const icons = (held.addons ?? []).map((id) => getJuiceAddonDef(id).icon).join(" ");
+      return icons
+        ? `🥤 كوب عصير ليمون (${icons})`
+        : `🥤 كوب عصير ليمون سادة`;
+    }
     default:
       if (equippedGearId) {
         const gear = getShopItem(equippedGearId);
@@ -140,6 +153,8 @@ export function GameHUD({
   cupSellPrice,
   openBranchesCount,
   heldItem,
+  addonStock,
+  aimedCustomer,
   equippedGearId,
   carryLimit,
   interactTarget,
@@ -159,6 +174,7 @@ export function GameHUD({
   mobileInputRef,
   onSelectBranch,
   onToggleCarrier,
+  onToggleCupAddon,
   onMoveIconScaleChange,
   onPickIconScaleChange,
   onKickPlayer,
@@ -994,12 +1010,118 @@ export function GameHUD({
         </div>
       )}
 
-      {/* === BOTTOM BAR: Held Item (or Preview Reopen Banner when Round Ended) === */}
+      {/* === BOTTOM BAR: Custom Cup Add-ons Bar, Customer Order Tag & Held Item === */}
       <div
-        className={`flex items-end gap-2 ${
-          showMobileControls ? "justify-center" : "justify-between"
+        className={`flex flex-col gap-1.5 ${
+          showMobileControls ? "items-center" : "items-start"
         }`}
       >
+        {/* Aimed Customer's Requested Add-ons Tag (bottom-aligned, keeps center crosshair clean) */}
+        {!roundEnded &&
+          !uiModalOpen &&
+          !isMenuVisible &&
+          aimedCustomer &&
+          aimedCustomer.status === "waiting" && (
+            <div className="pointer-events-none flex flex-wrap items-center gap-1.5 rounded-2xl border-2 border-amber-300 bg-slate-900/85 px-3 py-1.5 text-xs font-black text-white shadow-lg backdrop-blur-xs">
+              <span>طلب {aimedCustomer.name}:</span>
+              {aimedCustomer.requestedAddons.length === 0 ? (
+                <span className="rounded-full bg-yellow-300/20 px-2 py-0.5 text-yellow-200">
+                  🥤 عصير سادة
+                </span>
+              ) : (
+                aimedCustomer.requestedAddons.map((addonId) => {
+                  const def = getJuiceAddonDef(addonId);
+                  const hasOnCup = Boolean(heldItem.addons?.includes(addonId));
+                  return (
+                    <span
+                      key={addonId}
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
+                        heldItem.type === "lemonade_cup"
+                          ? hasOnCup
+                            ? "bg-emerald-500 text-white"
+                            : "bg-red-500/90 text-white"
+                          : "bg-white/15 text-amber-100"
+                      }`}
+                    >
+                      {def.icon} {def.name}
+                    </span>
+                  );
+                })
+              )}
+              {heldItem.type === "lemonade_cup" && (
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
+                    doAddonsMatchOrder(heldItem.addons, aimedCustomer.requestedAddons)
+                      .matches
+                      ? "bg-emerald-400 text-slate-950"
+                      : "bg-red-500 text-white"
+                  }`}
+                >
+                  {doAddonsMatchOrder(heldItem.addons, aimedCustomer.requestedAddons)
+                    .matches
+                    ? "✓ مطابق"
+                    : "✕ غير مطابق"}
+                </span>
+              )}
+            </div>
+          )}
+
+        {/* Quick Add-ons Selector Bar when holding a Lemonade Cup (Keys 1-4 or Tap) */}
+        {!roundEnded &&
+          !uiModalOpen &&
+          !isMenuVisible &&
+          heldItem.type === "lemonade_cup" && (
+            <div
+              style={{ touchAction: "none" }}
+              className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-2xl border-2 border-yellow-300 bg-white/95 p-1.5 shadow-xl"
+            >
+              {JUICE_ADDONS.map((addon) => {
+                const active = Boolean(heldItem.addons?.includes(addon.id));
+                const stock = addonStock[addon.id] ?? 0;
+                const depleted = stock <= 0 && !active;
+                return (
+                  <button
+                    key={addon.id}
+                    type="button"
+                    style={{ touchAction: "none" }}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      onToggleCupAddon(addon.id);
+                    }}
+                    className={`flex cursor-pointer items-center gap-1 rounded-xl border-2 px-2.5 py-1 text-[11px] font-black transition active:scale-95 ${
+                      active
+                        ? "border-emerald-500 bg-emerald-500 text-white shadow"
+                        : depleted
+                          ? "border-red-200 bg-red-50 text-red-500"
+                          : "border-amber-200 bg-amber-50 text-slate-900 hover:bg-amber-100"
+                    }`}
+                    title={`إضافة/إزالة ${addon.name} (زر ${addon.keyHint})`}
+                  >
+                    <span>{addon.icon}</span>
+                    <span>{addon.name}</span>
+                    <span
+                      className={`rounded-full px-1 text-[10px] ${
+                        active
+                          ? "bg-black/20 text-white"
+                          : depleted
+                            ? "bg-red-200 text-red-700"
+                            : "bg-amber-200 text-amber-950"
+                      }`}
+                    >
+                      {stock}
+                    </span>
+                    {!showMobileControls && (
+                      <kbd className="rounded bg-black/15 px-1 font-mono text-[9px]">
+                        {addon.keyHint}
+                      </kbd>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
         <div className="pointer-events-auto flex items-center gap-2">
           {roundEnded ? (
             <button

@@ -38,6 +38,10 @@ const SHARED_GEO = {
   cupOuter: new THREE.CylinderGeometry(0.088, 0.066, 0.22, 14),
   cupJuice: new THREE.CylinderGeometry(0.078, 0.06, 0.17, 14),
   straw: new THREE.CylinderGeometry(0.013, 0.013, 0.17, 8),
+  cupIceCube: new THREE.BoxGeometry(0.036, 0.036, 0.036),
+  cupMintLeaf: new THREE.SphereGeometry(0.032, 8, 6),
+  cupSugarRim: new THREE.TorusGeometry(0.086, 0.013, 6, 16),
+  cupLemonSlice: new THREE.CylinderGeometry(0.052, 0.052, 0.015, 12),
   scoopHandle: new THREE.CylinderGeometry(0.022, 0.026, 0.34, 8),
   scoopBowl: new THREE.SphereGeometry(0.095, 10, 8, 0, Math.PI * 2, Math.PI * 0.45, Math.PI * 0.55),
 };
@@ -75,6 +79,18 @@ const SHARED_MAT = {
     emissiveIntensity: 0.32,
   }),
   straw: new THREE.MeshStandardMaterial({ color: "#ff2a3a", roughness: 0.4 }),
+  iceCube: new THREE.MeshStandardMaterial({
+    color: "#bae6fd",
+    transparent: true,
+    opacity: 0.85,
+    roughness: 0.12,
+  }),
+  sugarRim: new THREE.MeshStandardMaterial({
+    color: "#fffbeb",
+    emissive: "#fde68a",
+    emissiveIntensity: 0.45,
+    roughness: 0.25,
+  }),
   scoopWood: new THREE.MeshStandardMaterial({ color: "#d97706", roughness: 0.6 }),
   scoopMetal: new THREE.MeshStandardMaterial({
     color: "#e2e8f0",
@@ -87,6 +103,7 @@ export interface CharacterAnimationInput {
   speed: number;
   heldType: HeldItemType;
   heldCount: number;
+  cupAddonsMask?: number;
   tool: PlayerToolKind;
   hasEquippedGear: boolean;
   pickNonce: number;
@@ -118,6 +135,10 @@ export function PlayerCharacterModel({
   const lemonBasketRef = useRef<THREE.Group>(null);
   const cutLemonRef = useRef<THREE.Group>(null);
   const cupRef = useRef<THREE.Group>(null);
+  const cupIceRef = useRef<THREE.Mesh>(null);
+  const cupMintRef = useRef<THREE.Mesh>(null);
+  const cupSugarRef = useRef<THREE.Mesh>(null);
+  const cupSliceRef = useRef<THREE.Mesh>(null);
   const scoopToolRef = useRef<THREE.Group>(null);
   const equippedGearRef = useRef<THREE.Group>(null);
 
@@ -285,6 +306,11 @@ export function PlayerCharacterModel({
     }
     if (cupRef.current) {
       cupRef.current.visible = anim.heldType === "lemonade_cup";
+      const mask = anim.cupAddonsMask ?? 0;
+      if (cupIceRef.current) cupIceRef.current.visible = (mask & 1) !== 0;
+      if (cupMintRef.current) cupMintRef.current.visible = (mask & 2) !== 0;
+      if (cupSugarRef.current) cupSugarRef.current.visible = (mask & 4) !== 0;
+      if (cupSliceRef.current) cupSliceRef.current.visible = (mask & 8) !== 0;
     }
     if (scoopToolRef.current) {
       scoopToolRef.current.visible =
@@ -370,11 +396,15 @@ export function PlayerCharacterModel({
               <mesh position={[0.06, 0.02, -0.02]} rotation={[0.3, 0.2, -0.25]} geometry={SHARED_GEO.cutLemon} material={SHARED_MAT.lemon} />
             </group>
 
-            {/* Lemonade Cup with Red Straw */}
+            {/* Lemonade Cup with Red Straw & Synced Custom Add-ons */}
             <group ref={cupRef} visible={false} rotation={[0.92, 0, 0]} position={[0, 0.02, 0.05]}>
               <mesh geometry={SHARED_GEO.cupOuter} material={SHARED_MAT.cupGlass} />
               <mesh position={[0, -0.015, 0]} geometry={SHARED_GEO.cupJuice} material={SHARED_MAT.cupJuice} />
               <mesh position={[0.025, 0.13, 0]} rotation={[0, 0, -0.18]} geometry={SHARED_GEO.straw} material={SHARED_MAT.straw} />
+              <mesh ref={cupIceRef} visible={false} position={[-0.025, 0.072, 0.015]} rotation={[0.3, 0.4, 0.2]} geometry={SHARED_GEO.cupIceCube} material={SHARED_MAT.iceCube} />
+              <mesh ref={cupMintRef} visible={false} position={[-0.028, 0.11, -0.01]} scale={[1.25, 0.45, 0.8]} geometry={SHARED_GEO.cupMintLeaf} material={SHARED_MAT.leaf} />
+              <mesh ref={cupSugarRef} visible={false} position={[0, 0.108, 0]} rotation={[Math.PI / 2, 0, 0]} geometry={SHARED_GEO.cupSugarRim} material={SHARED_MAT.sugarRim} />
+              <mesh ref={cupSliceRef} visible={false} position={[0.082, 0.105, 0]} rotation={[0.15, 0.2, -0.55]} geometry={SHARED_GEO.cupLemonSlice} material={SHARED_MAT.lemon} />
             </group>
 
             {/* Gathering Scoop Tool */}

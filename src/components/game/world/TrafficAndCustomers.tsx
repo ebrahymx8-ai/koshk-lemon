@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { CUSTOMER_SLOTS, SEATING_SLOTS } from "@/lib/worldLayout";
-import type { CustomerOrderInfo } from "@/types/game";
+import type { CustomerOrderInfo, JuiceAddonId } from "@/types/game";
 
 interface CarConfig {
   id: string;
@@ -225,6 +225,7 @@ function CartoonPersonModel({
   phaseRef,
   highlighted,
   wantsLemonade,
+  requestedAddons,
   isAngry,
   leavingAngry,
   isSeated,
@@ -236,6 +237,7 @@ function CartoonPersonModel({
   phaseRef: React.MutableRefObject<number>;
   highlighted?: boolean;
   wantsLemonade?: boolean;
+  requestedAddons?: JuiceAddonId[];
   isAngry?: boolean;
   leavingAngry?: boolean;
   isSeated?: boolean;
@@ -355,7 +357,7 @@ function CartoonPersonModel({
         </>
       )}
 
-      {/* Floating 3D Lemonade Order Bubble above waiting customers */}
+      {/* Floating 3D Lemonade Order Bubble + Requested Custom Add-on Icons above waiting customers */}
       {wantsLemonade && !leavingAngry && (
         <group ref={bubbleRef} position={[0, 2.24, 0]}>
           <mesh>
@@ -380,6 +382,64 @@ function CartoonPersonModel({
             <cylinderGeometry args={[0.013, 0.013, 0.13, 8]} />
             <meshStandardMaterial color="#ff2a3a" />
           </mesh>
+
+          {/* Distinct 3D color-coded custom add-on badges flanking the order bubble */}
+          {requestedAddons && requestedAddons.length > 0 && (
+            <group position={[0, 0.34, 0.18]}>
+              {requestedAddons.map((addon, idx) => {
+                const offsetX =
+                  (idx - (requestedAddons.length - 1) / 2) * 0.22;
+                return (
+                  <group key={addon} position={[offsetX, 0, 0]}>
+                    {addon === "ice" && (
+                      <mesh rotation={[0.35, 0.45, 0.2]}>
+                        <boxGeometry args={[0.11, 0.11, 0.11]} />
+                        <meshStandardMaterial
+                          color="#38bdf8"
+                          emissive="#7dd3fc"
+                          emissiveIntensity={0.45}
+                          roughness={0.15}
+                        />
+                      </mesh>
+                    )}
+                    {addon === "mint" && (
+                      <mesh scale={[1.35, 0.65, 0.85]} rotation={[0.2, 0.3, 0.3]}>
+                        <sphereGeometry args={[0.075, 8, 6]} />
+                        <meshStandardMaterial
+                          color="#22c55e"
+                          emissive="#4ade80"
+                          emissiveIntensity={0.35}
+                          roughness={0.4}
+                        />
+                      </mesh>
+                    )}
+                    {addon === "extra_sugar" && (
+                      <mesh rotation={[0.2, 0.6, 0.2]}>
+                        <octahedronGeometry args={[0.08, 0]} />
+                        <meshStandardMaterial
+                          color="#f59e0b"
+                          emissive="#fde047"
+                          emissiveIntensity={0.4}
+                          roughness={0.25}
+                        />
+                      </mesh>
+                    )}
+                    {addon === "lemon_slice" && (
+                      <mesh rotation={[Math.PI / 2, 0, 0]}>
+                        <cylinderGeometry args={[0.085, 0.085, 0.025, 12]} />
+                        <meshStandardMaterial
+                          color="#ffe600"
+                          emissive="#facc15"
+                          emissiveIntensity={0.45}
+                          roughness={0.28}
+                        />
+                      </mesh>
+                    )}
+                  </group>
+                );
+              })}
+            </group>
+          )}
         </group>
       )}
     </group>
@@ -517,6 +577,7 @@ function WaitingCustomerActor({
         phaseRef={phaseRef}
         highlighted={highlighted && !isLeavingAngry}
         wantsLemonade
+        requestedAddons={customer.requestedAddons}
         isAngry={isAngry}
         leavingAngry={isLeavingAngry}
         isSeated={isActuallySeated}

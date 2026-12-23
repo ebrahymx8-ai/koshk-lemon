@@ -3,6 +3,7 @@
 import { useState } from "react";
 import {
   BRANCH_DEFINITIONS,
+  JUICE_ADDONS,
   KIOSK_LEVELS,
   MAX_BRANCH_LEVEL,
   MAX_KIOSK_LEVEL,
@@ -13,8 +14,10 @@ import {
   getBranchUpgradeCost,
 } from "@/lib/shopCatalog";
 import type {
+  AddonStockMap,
   BranchId,
   BranchesMap,
+  JuiceAddonId,
   ShopCategory,
   ShopItemId,
 } from "@/types/game";
@@ -29,9 +32,11 @@ interface ShopModalProps {
   kioskLevel: number;
   activeBranchId: BranchId;
   branches: BranchesMap;
+  addonStock: AddonStockMap;
   roomCode: string | null;
   onSelectBranch: (branchId: BranchId) => void;
   onBuyItem: (itemId: ShopItemId) => void;
+  onRefillAddon: (addonId: JuiceAddonId) => void;
   onUpgradeKiosk: () => void;
   onUnlockBranch: (branchId: BranchId) => void;
   onUpgradeBranch: (branchId: BranchId) => void;
@@ -59,9 +64,11 @@ export function ShopModal({
   kioskLevel,
   activeBranchId,
   branches,
+  addonStock,
   roomCode,
   onSelectBranch,
   onBuyItem,
+  onRefillAddon,
   onUpgradeKiosk,
   onUnlockBranch,
   onUpgradeBranch,
@@ -162,6 +169,65 @@ export function ShopModal({
 
         {/* Scrollable Content Body */}
         <div className="flex-1 space-y-3 overflow-y-auto p-4 sm:p-5">
+          {/* === ADD-ON SUPPLY REFILL PACKS (inside Add-ons Tab) === */}
+          {activeTab === "addons" && (
+            <div className="space-y-2 rounded-2xl border-2 border-sky-300 bg-sky-50/85 p-3.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-black text-sky-950">
+                  🧊 تعبئة مخزون إضافات الطلبات المخصصة
+                </h3>
+                <span className="text-[11px] font-bold text-sky-700">
+                  تُخصم الحصة فقط عند تسليم طلب مطابق للزبون
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {JUICE_ADDONS.map((addon) => {
+                  const stock = addonStock[addon.id] ?? 0;
+                  const canAfford = balance >= addon.refillCost;
+                  const missing = Math.max(0, addon.refillCost - balance);
+                  return (
+                    <div
+                      key={addon.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-sky-200 bg-white px-3 py-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="text-xl">{addon.icon}</span>
+                        <div>
+                          <div className="text-xs font-black text-slate-900">
+                            {addon.name}{" "}
+                            <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-900">
+                              المخزون: {stock}
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-bold text-emerald-700">
+                            +{addon.orderPriceBonus} ريال إضافي عند الطلب
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!canAfford}
+                        onClick={() => onRefillAddon(addon.id)}
+                        className={`shrink-0 rounded-xl px-3 py-1.5 text-[11px] font-black shadow transition ${
+                          canAfford
+                            ? "cursor-pointer bg-sky-600 text-white hover:bg-sky-500 active:scale-95"
+                            : "cursor-not-allowed bg-slate-200 text-slate-500"
+                        }`}
+                        title={
+                          canAfford
+                            ? `تعبئة +${addon.refillAmount} حصة`
+                            : `ينقصك ${missing} ريال`
+                        }
+                      >
+                        +{addon.refillAmount} ({addon.refillCost} ر)
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* === STANDARD SHOP CATEGORIES === */}
           {activeTab !== "kiosk" &&
             activeTab !== "branches" &&

@@ -724,6 +724,53 @@ export function FirstPersonController({
                 <cylinderGeometry args={[0.012, 0.012, 0.16, 8]} />
                 <meshStandardMaterial color="#ff2a3a" />
               </mesh>
+              {/* Visual Custom Add-ons inside/on the held cup */}
+              {heldItem.addons?.includes("ice") && (
+                <>
+                  <mesh position={[-0.028, 0.068, 0.02]} rotation={[0.35, 0.4, 0.2]}>
+                    <boxGeometry args={[0.036, 0.036, 0.036]} />
+                    <meshStandardMaterial color="#bae6fd" transparent opacity={0.85} roughness={0.1} />
+                  </mesh>
+                  <mesh position={[0.026, 0.072, -0.022]} rotation={[0.2, 0.8, 0.45]}>
+                    <boxGeometry args={[0.034, 0.034, 0.034]} />
+                    <meshStandardMaterial color="#7dd3fc" transparent opacity={0.85} roughness={0.1} />
+                  </mesh>
+                </>
+              )}
+              {heldItem.addons?.includes("mint") && (
+                <>
+                  <mesh position={[-0.032, 0.105, -0.015]} rotation={[0.3, 0.5, 0.4]} scale={[1.3, 0.45, 0.85]}>
+                    <sphereGeometry args={[0.032, 8, 6]} />
+                    <meshStandardMaterial color="#22c55e" roughness={0.45} />
+                  </mesh>
+                  <mesh position={[-0.008, 0.112, 0.025]} rotation={[-0.25, -0.4, -0.3]} scale={[1.2, 0.45, 0.8]}>
+                    <sphereGeometry args={[0.028, 8, 6]} />
+                    <meshStandardMaterial color="#16a34a" roughness={0.45} />
+                  </mesh>
+                </>
+              )}
+              {heldItem.addons?.includes("extra_sugar") && (
+                <mesh position={[0, 0.104, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                  <torusGeometry args={[0.084, 0.012, 6, 18]} />
+                  <meshStandardMaterial
+                    color="#fffbeb"
+                    emissive="#fde68a"
+                    emissiveIntensity={0.45}
+                    roughness={0.25}
+                  />
+                </mesh>
+              )}
+              {heldItem.addons?.includes("lemon_slice") && (
+                <mesh position={[0.082, 0.102, 0.01]} rotation={[0.15, 0.2, -0.55]}>
+                  <cylinderGeometry args={[0.052, 0.052, 0.014, 12]} />
+                  <meshStandardMaterial
+                    color="#ffe600"
+                    emissive="#facc15"
+                    emissiveIntensity={0.25}
+                    roughness={0.3}
+                  />
+                </mesh>
+              )}
             </group>
           </group>
         )}

@@ -101,9 +101,25 @@ export interface KioskLevelDefinition {
 
 export type HeldItemType = "none" | "whole_lemon" | "cut_lemon" | "lemonade_cup";
 
+export type JuiceAddonId = "ice" | "mint" | "extra_sugar" | "lemon_slice";
+
+export type AddonStockMap = Record<JuiceAddonId, number>;
+
+export interface JuiceAddonDefinition {
+  id: JuiceAddonId;
+  name: string;
+  icon: string;
+  keyHint: string;
+  refillCost: number;
+  refillAmount: number;
+  orderPriceBonus: number;
+  accent: string;
+}
+
 export interface HeldItem {
   type: HeldItemType;
   count: number;
+  addons?: JuiceAddonId[];
 }
 
 export interface DroppedItem {
@@ -226,6 +242,7 @@ export interface RoomState {
   tableLightingOwned: boolean;
   seatingOwned: boolean;
   seatingLevel: number;
+  addonStock: AddonStockMap;
   sharedBalance: number;
   cupsServed: number;
   lemonPileCount: number;
@@ -263,6 +280,7 @@ export interface LocalSaveSnapshot {
   tableLightingOwned?: boolean;
   seatingOwned?: boolean;
   seatingLevel?: number;
+  addonStock?: AddonStockMap;
   timeOfDay?: DayPhase;
   roundStartedAt?: number;
   lastRoundSummary?: RoundSummary | null;
@@ -281,6 +299,7 @@ export interface CustomerOrderInfo {
   slotIndex: number;
   seatIndex?: number | null;
   seated?: boolean;
+  requestedAddons: JuiceAddonId[];
   patience: number; // 0..100
   maxPatienceSec: number;
   arrived: boolean;
