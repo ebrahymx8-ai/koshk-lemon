@@ -114,29 +114,123 @@ export const CUSTOMER_SLOTS: Vec3[] = [
 ];
 
 export interface SeatSlotSpec {
+  seatId: string;
   x: number;
   y: number;
   z: number;
+  position: [number, number, number];
   facingY: number;
+  rotation: number;
   tableIndex: number;
 }
 
-// Paid customer patio tables (Level 1 unlocks table 0 -> 3 seats; Level 2 unlocks table 1 -> 6 seats)
+// Kiosk side café tables (clear of queue x:-2.68..1.65, Gear Table x:2.9..5.8, Add-ons Table z:-2.45..-1.45, and road z>=5.5)
+// Tables 0 & 1 (6 seats) are always available beside the kiosk; Table 2 (3 extra seats) expands with seating upgrades
 export const SEATING_TABLES: Vec3[] = [
   { x: -5.4, y: 0, z: 1.45 },
-  { x: 7.55, y: 0, z: 1.45 },
+  { x: 7.9, y: 0, z: 1.45 },
+  { x: -8.6, y: 0, z: 1.45 },
 ];
 
 export const SEATING_SLOTS: SeatSlotSpec[] = [
-  // Table 0 (Left patio — Level 1)
-  { x: -5.4, y: 0.14, z: 2.32, facingY: Math.PI, tableIndex: 0 },
-  { x: -6.28, y: 0.14, z: 1.45, facingY: Math.PI / 2, tableIndex: 0 },
-  { x: -4.52, y: 0.14, z: 1.45, facingY: -Math.PI / 2, tableIndex: 0 },
-  // Table 1 (Right patio — Level 2)
-  { x: 7.55, y: 0.14, z: 2.32, facingY: Math.PI, tableIndex: 1 },
-  { x: 6.67, y: 0.14, z: 1.45, facingY: Math.PI / 2, tableIndex: 1 },
-  { x: 8.43, y: 0.14, z: 1.45, facingY: -Math.PI / 2, tableIndex: 1 },
+  // Table 0 (Left side of kiosk)
+  {
+    seatId: "seat-0",
+    x: -5.4,
+    y: 0.14,
+    z: 2.32,
+    position: [-5.4, 0.14, 2.32],
+    facingY: Math.PI,
+    rotation: Math.PI,
+    tableIndex: 0,
+  },
+  {
+    seatId: "seat-1",
+    x: -6.28,
+    y: 0.14,
+    z: 1.45,
+    position: [-6.28, 0.14, 1.45],
+    facingY: Math.PI / 2,
+    rotation: Math.PI / 2,
+    tableIndex: 0,
+  },
+  {
+    seatId: "seat-2",
+    x: -4.52,
+    y: 0.14,
+    z: 1.45,
+    position: [-4.52, 0.14, 1.45],
+    facingY: -Math.PI / 2,
+    rotation: -Math.PI / 2,
+    tableIndex: 0,
+  },
+  // Table 1 (Right side past Gear Table)
+  {
+    seatId: "seat-3",
+    x: 7.9,
+    y: 0.14,
+    z: 2.32,
+    position: [7.9, 0.14, 2.32],
+    facingY: Math.PI,
+    rotation: Math.PI,
+    tableIndex: 1,
+  },
+  {
+    seatId: "seat-4",
+    x: 7.02,
+    y: 0.14,
+    z: 1.45,
+    position: [7.02, 0.14, 1.45],
+    facingY: Math.PI / 2,
+    rotation: Math.PI / 2,
+    tableIndex: 1,
+  },
+  {
+    seatId: "seat-5",
+    x: 8.78,
+    y: 0.14,
+    z: 1.45,
+    position: [8.78, 0.14, 1.45],
+    facingY: -Math.PI / 2,
+    rotation: -Math.PI / 2,
+    tableIndex: 1,
+  },
+  // Table 2 (Far-left patio expansion)
+  {
+    seatId: "seat-6",
+    x: -8.6,
+    y: 0.14,
+    z: 2.32,
+    position: [-8.6, 0.14, 2.32],
+    facingY: Math.PI,
+    rotation: Math.PI,
+    tableIndex: 2,
+  },
+  {
+    seatId: "seat-7",
+    x: -9.48,
+    y: 0.14,
+    z: 1.45,
+    position: [-9.48, 0.14, 1.45],
+    facingY: Math.PI / 2,
+    rotation: Math.PI / 2,
+    tableIndex: 2,
+  },
+  {
+    seatId: "seat-8",
+    x: -7.72,
+    y: 0.14,
+    z: 1.45,
+    position: [-7.72, 0.14, 1.45],
+    facingY: -Math.PI / 2,
+    rotation: -Math.PI / 2,
+    tableIndex: 2,
+  },
 ];
+
+export function getActiveKioskSeatCount(seatingLevel: number): number {
+  return seatingLevel >= 1 ? SEATING_SLOTS.length : 6;
+}
 
 export interface ObstacleBox {
   minX: number;
@@ -153,6 +247,9 @@ export const WORLD_OBSTACLES: ObstacleBox[] = [
   { minX: 2.9, maxX: 5.8, minZ: 0.45, maxZ: 1.65 },
   // Dedicated Juice Add-ons Station Table right behind the cups station
   { minX: 1.55, maxX: 3.75, minZ: -2.45, maxZ: -1.45 },
+  // Kiosk Side Café Seating Tables (clear of queue & prep stations)
+  { minX: -6.15, maxX: -4.65, minZ: 0.72, maxZ: 2.18 },
+  { minX: 7.15, maxX: 8.65, minZ: 0.72, maxZ: 2.18 },
   // Giant 100,000-lemon pyramidal mountain ~23.6 units behind the kiosk
   { minX: -2.45, maxX: 2.45, minZ: -24.95, maxZ: -20.05 },
   // Distant Large Barn Warehouse walls (leaves wide open 4.4m doorway at x: 18.8..23.2, z: -15.5)

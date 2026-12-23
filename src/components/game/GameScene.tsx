@@ -72,12 +72,14 @@ interface GameSceneProps {
   localPlayerId: string;
   nearbyVoicePeers: NearbyVoicePeer[];
   remotePresenceRef: React.MutableRefObject<Map<string, PlayerPresencePayload>>;
+  seatOccupancyRef: React.MutableRefObject<Record<string, string | null>>;
   onAimChange: (hit: RawAimHit | null) => void;
   onPointerLockChange?: (locked: boolean) => void;
   onTriggerInteract: () => void;
   onTriggerDrop: () => void;
   onRotatePlacement: () => void;
   onCustomerArrived: (customerId: string) => void;
+  onCustomerFinished: (customerId: string) => void;
 }
 
 export function GameScene({
@@ -117,12 +119,14 @@ export function GameScene({
   localPlayerId,
   nearbyVoicePeers,
   remotePresenceRef,
+  seatOccupancyRef,
   onAimChange,
   onPointerLockChange,
   onTriggerInteract,
   onTriggerDrop,
   onRotatePlacement,
   onCustomerArrived,
+  onCustomerFinished,
 }: GameSceneProps) {
   return (
     <div id="koshk-canvas-lock-trigger" className="h-full w-full select-none">
@@ -191,14 +195,16 @@ export function GameScene({
           }
         />
 
-        {/* Cars on Road & Pedestrians / Waiting Customers with Patience & Anger */}
+        {/* Cars on Road & Pedestrians / Customers (ordering, sitting to drink, then leaving) */}
         <TrafficAndCustomers
           customers={customers}
           highlightedCustomerId={
             aimHit?.station === "customer" ? (aimHit.customerId ?? null) : null
           }
           servedNonce={servedNonce}
+          seatOccupancyRef={seatOccupancyRef}
           onCustomerArrived={onCustomerArrived}
+          onCustomerFinished={onCustomerFinished}
         />
 
         {/* Remote Room Players (interpolated smoothly from throttled presence) */}

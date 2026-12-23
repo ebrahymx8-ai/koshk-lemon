@@ -223,8 +223,11 @@ function CartoonPersonModel({
   skinColor,
   hairColor,
   phaseRef,
+  sitBlendRef,
+  sipActiveRef,
   highlighted,
   wantsLemonade,
+  holdingCup,
   requestedAddons,
   isAngry,
   leavingAngry,
@@ -235,8 +238,11 @@ function CartoonPersonModel({
   skinColor: string;
   hairColor: string;
   phaseRef: React.MutableRefObject<number>;
+  sitBlendRef?: React.MutableRefObject<number>;
+  sipActiveRef?: React.MutableRefObject<boolean>;
   highlighted?: boolean;
   wantsLemonade?: boolean;
+  holdingCup?: boolean;
   requestedAddons?: JuiceAddonId[];
   isAngry?: boolean;
   leavingAngry?: boolean;
@@ -246,16 +252,18 @@ function CartoonPersonModel({
   const leftLegRef = useRef<THREE.Mesh>(null);
   const rightLegRef = useRef<THREE.Mesh>(null);
   const leftArmRef = useRef<THREE.Mesh>(null);
-  const rightArmRef = useRef<THREE.Mesh>(null);
+  const rightArmGroupRef = useRef<THREE.Group>(null);
   const bubbleRef = useRef<THREE.Group>(null);
 
   useFrame((state) => {
     const phase = phaseRef.current;
     const t = state.clock.getElapsedTime();
-    const swing = isSeated ? 0 : Math.sin(phase) * (leavingAngry ? 0.8 : 0.48);
-    const bounce = isSeated
-      ? -0.22
-      : Math.abs(Math.sin(phase)) * (leavingAngry ? 0.09 : 0.05);
+    const sitBlend = sitBlendRef ? sitBlendRef.current : isSeated ? 1 : 0;
+    const walkWeight = 1 - sitBlend;
+    const swing = Math.sin(phase) * (leavingAngry ? 0.8 : 0.48) * walkWeight;
+    const bounce =
+      -0.22 * sitBlend +
+      Math.abs(Math.sin(phase)) * (leavingAngry ? 0.09 : 0.05) * walkWeight;
 
     // Nervous shake in last 30% of patience or when storming off
     const shakeAmp = leavingAngry ? 0.045 : isAngry ? 0.035 : 0;
@@ -266,26 +274,28 @@ function CartoonPersonModel({
       bodyRef.current.position.set(shakeX, bounce, shakeZ);
     }
     if (leftLegRef.current) {
-      leftLegRef.current.rotation.x = isSeated ? -1.42 : swing;
+      leftLegRef.current.rotation.x = -1.42 * sitBlend + swing;
     }
     if (rightLegRef.current) {
-      rightLegRef.current.rotation.x = isSeated ? -1.42 : -swing;
+      rightLegRef.current.rotation.x = -1.42 * sitBlend - swing;
     }
     if (leftArmRef.current) {
       leftArmRef.current.rotation.x =
         isAngry || leavingAngry
           ? -0.9 + Math.sin(t * 16) * 0.45
-          : isSeated
-            ? -0.45
-            : -swing * 0.8;
+          : -0.45 * sitBlend - swing * 0.8;
     }
-    if (rightArmRef.current) {
-      rightArmRef.current.rotation.x =
-        isAngry || leavingAngry
-          ? -0.9 - Math.sin(t * 16) * 0.45
-          : isSeated
-            ? -0.45
-            : swing * 0.8;
+    if (rightArmGroupRef.current) {
+      if (isAngry || leavingAngry) {
+        rightArmGroupRef.current.rotation.x = -0.9 - Math.sin(t * 16) * 0.45;
+      } else if (holdingCup) {
+        // Hold cup forward while walking, and periodically lift it to sip while seated
+        const sipping = Boolean(sipActiveRef?.current);
+        const sipLift = sipping ? Math.max(0, Math.sin(t * 2.1)) * 0.58 : 0;
+        rightArmGroupRef.current.rotation.x = -0.78 - sipLift;
+      } else {
+        rightArmGroupRef.current.rotation.x = -0.45 * sitBlend + swing * 0.8;
+      }
     }
     if (bubbleRef.current) {
       bubbleRef.current.position.y = 2.24 + Math.sin(phase * 1.1) * 0.06;
@@ -320,10 +330,38 @@ function CartoonPersonModel({
         <capsuleGeometry args={[0.08, 0.4, 6, 8]} />
         <meshStandardMaterial color={skinColor} roughness={0.65} />
       </mesh>
-      <mesh ref={rightArmRef} position={[0.34, 1.0, 0]} rotation={[0, 0, -0.15]} castShadow>
-        <capsuleGeometry args={[0.08, 0.4, 6, 8]} />
-        <meshStandardMaterial color={skinColor} roughness={0.65} />
-      </mesh>
+      <group ref={rightArmGroupRef} position={[0.34, 1.0, 0]} rotation={[0, 0, -0.15]}>
+        <mesh castShadow>
+          <capsuleGeometry args={[0.08, 0.4, 6, 8]} />
+          <meshStandardMaterial color={skinColor} roughness={0.65} />
+        </mesh>
+        {/* Purchased Lemonade Cup held in hand while walking to seat, sitting & sipping, or leaving */}
+        {holdingCup && (
+          <group position={[0, -0.22, 0.12]} rotation={[0.78, 0, 0]}>
+            <mesh castShadow>
+              <cylinderGeometry args={[0.078, 0.06, 0.19, 12]} />
+              <meshStandardMaterial
+                color="#fef08a"
+                transparent
+                opacity={0.82}
+                roughness={0.2}
+              />
+            </mesh>
+            <mesh position={[0, -0.01, 0]}>
+              <cylinderGeometry args={[0.068, 0.054, 0.145, 12]} />
+              <meshStandardMaterial
+                color="#ffe600"
+                emissive="#facc15"
+                emissiveIntensity={0.35}
+              />
+            </mesh>
+            <mesh position={[0.022, 0.12, 0]} rotation={[0, 0, -0.2]}>
+              <cylinderGeometry args={[0.012, 0.012, 0.14, 8]} />
+              <meshStandardMaterial color="#ff2a3a" />
+            </mesh>
+          </group>
+        )}
+      </group>
       {/* Head (flushes slightly red when angry) */}
       <mesh position={[0, 1.56, 0]} castShadow>
         <sphereGeometry args={[0.24, 14, 14]} />
@@ -483,48 +521,69 @@ interface CustomerActorProps {
   customer: CustomerOrderInfo;
   highlighted: boolean;
   servedNonce: number;
+  seatOccupancyRef: React.MutableRefObject<Record<string, string | null>>;
   onCustomerArrived: (customerId: string) => void;
+  onCustomerFinished: (customerId: string) => void;
 }
+
+type PostPurchasePhase = "walk_to_seat" | "sitting_drink" | "standing_up" | "walk_away";
 
 function WaitingCustomerActor({
   customer,
   highlighted,
+  seatOccupancyRef,
   onCustomerArrived,
+  onCustomerFinished,
 }: CustomerActorProps) {
   const groupRef = useRef<THREE.Group>(null);
   const seatSpec =
-    customer.seated &&
-    typeof customer.seatIndex === "number" &&
-    SEATING_SLOTS[customer.seatIndex]
+    typeof customer.seatIndex === "number" && SEATING_SLOTS[customer.seatIndex]
       ? SEATING_SLOTS[customer.seatIndex]
       : null;
   const standingSlot = CUSTOMER_SLOTS[customer.slotIndex] ?? CUSTOMER_SLOTS[0];
-  const targetX = seatSpec ? seatSpec.x : standingSlot.x;
-  const targetY = seatSpec ? seatSpec.y : standingSlot.y;
-  const targetZ = seatSpec ? seatSpec.z : standingSlot.z;
-  const targetFacingY = seatSpec ? seatSpec.facingY : Math.PI;
+  const waitTargetX = standingSlot.x;
+  const waitTargetY = standingSlot.y;
+  const waitTargetZ = standingSlot.z;
 
   const arrivedNotifiedRef = useRef(false);
+  const finishedNotifiedRef = useRef(false);
+  const postPhaseRef = useRef<PostPurchasePhase>("walk_to_seat");
+  const sitTimerRef = useRef(0);
+  const sitBlendRef = useRef(0);
+  const sipActiveRef = useRef(false);
   const phaseRef = useRef((customer.slotIndex + (customer.seatIndex ?? 0)) * 1.7);
 
-  // Start customer off to the side on the sidewalk and walk smoothly to their counter or patio chair slot
+  // Start customer off to the side on the sidewalk and walk smoothly to their counter queue slot
   const spawnX = useMemo(
-    () => (customer.slotIndex % 2 === 0 ? -12 - (customer.slotIndex % 4) * 2 : 12 + (customer.slotIndex % 4) * 2),
+    () =>
+      customer.slotIndex % 2 === 0
+        ? -12 - (customer.slotIndex % 4) * 2
+        : 12 + (customer.slotIndex % 4) * 2,
     [customer.slotIndex]
   );
   const leaveDir = customer.slotIndex % 2 === 0 ? -1 : 1;
 
   useEffect(() => {
     arrivedNotifiedRef.current = false;
+    finishedNotifiedRef.current = false;
+    postPhaseRef.current = "walk_to_seat";
+    sitTimerRef.current = 0;
+    sitBlendRef.current = 0;
+    sipActiveRef.current = false;
     if (groupRef.current) {
-      groupRef.current.position.set(spawnX, targetY, 4.1);
+      groupRef.current.position.set(spawnX, waitTargetY, 4.1);
     }
-  }, [customer.id, spawnX, targetY]);
+  }, [customer.id, spawnX, waitTargetY]);
 
+  const isWaiting = customer.status === "waiting";
   const isLeavingAngry = customer.status === "leaving_angry";
+  const isDrinkingAtSeat = customer.status === "drinking_at_seat";
+  const isLeavingHappy = customer.status === "leaving_happy";
+  const holdingCup = isDrinkingAtSeat || isLeavingHappy;
+  const drinkDurationSec = customer.drinkDurationSec ?? 8;
+
   const patienceRatio = Math.max(0, Math.min(1, customer.patience / 100));
-  const isAngry = customer.arrived && customer.patience <= 30;
-  const isActuallySeated = Boolean(seatSpec && customer.arrived && !isLeavingAngry);
+  const isAngry = isWaiting && customer.arrived && customer.patience <= 30;
 
   useFrame((_, delta) => {
     if (!groupRef.current) return;
@@ -532,6 +591,8 @@ function WaitingCustomerActor({
     const pos = groupRef.current.position;
 
     if (isLeavingAngry) {
+      sipActiveRef.current = false;
+      sitBlendRef.current = Math.max(0, sitBlendRef.current - dt * 3.5);
       // Storm off angrily along the sidewalk (pays 0 SAR)
       const targetLeaveZ = 4.25;
       const dz = targetLeaveZ - pos.z;
@@ -544,8 +605,103 @@ function WaitingCustomerActor({
       return;
     }
 
-    const dx = targetX - pos.x;
-    const dz = targetZ - pos.z;
+    // === POST-PURCHASE LIFECYCLE: WALK TO CHAIR -> SIT & DRINK (6..12s) -> RELEASE SEAT & STAND -> LEAVE ===
+    if (isDrinkingAtSeat && seatSpec) {
+      const pPhase = postPhaseRef.current;
+
+      if (pPhase === "walk_to_seat") {
+        sipActiveRef.current = false;
+        sitBlendRef.current = Math.max(0, sitBlendRef.current - dt * 3.5);
+        const dx = seatSpec.x - pos.x;
+        const dz = seatSpec.z - pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0.08) {
+          const step = Math.min(dist, 3.4 * dt);
+          pos.x += (dx / dist) * step;
+          pos.z += (dz / dist) * step;
+          groupRef.current.rotation.y = Math.atan2(dx, dz);
+          phaseRef.current += dt * 8.5;
+        } else {
+          pos.x = seatSpec.x;
+          pos.z = seatSpec.z;
+          groupRef.current.rotation.y = seatSpec.rotation;
+          sitTimerRef.current = 0;
+          postPhaseRef.current = "sitting_drink";
+        }
+        return;
+      }
+
+      if (pPhase === "sitting_drink") {
+        pos.x = seatSpec.x;
+        pos.z = seatSpec.z;
+        groupRef.current.rotation.y = seatSpec.rotation;
+        sitBlendRef.current = Math.min(1, sitBlendRef.current + dt * 3.2);
+        sipActiveRef.current = sitBlendRef.current > 0.85;
+        sitTimerRef.current += dt;
+        if (sitTimerRef.current >= drinkDurationSec) {
+          // Release seat occupancy immediately inside ref (zero setState in useFrame!)
+          if (seatOccupancyRef.current[seatSpec.seatId] === customer.id) {
+            seatOccupancyRef.current[seatSpec.seatId] = null;
+          }
+          sipActiveRef.current = false;
+          postPhaseRef.current = "standing_up";
+        }
+        return;
+      }
+
+      if (pPhase === "standing_up") {
+        sipActiveRef.current = false;
+        sitBlendRef.current = Math.max(0, sitBlendRef.current - dt * 2.8);
+        if (sitBlendRef.current <= 0.02) {
+          sitBlendRef.current = 0;
+          postPhaseRef.current = "walk_away";
+        }
+        return;
+      }
+
+      // walk_away after standing up from seat
+      const targetLeaveZ = 4.25;
+      const dz = targetLeaveZ - pos.z;
+      const exitDir = pos.x < 0 ? -1 : 1;
+      const vx = Math.abs(dz) > 0.35 ? exitDir * 1.4 : exitDir * 3.6;
+      const vz = Math.abs(dz) > 0.12 ? Math.sign(dz) * 2.8 : 0;
+      pos.x += vx * dt;
+      pos.z += vz * dt;
+      groupRef.current.rotation.y = Math.atan2(vx, vz);
+      phaseRef.current += dt * 9.0;
+
+      if (Math.abs(pos.x) > 19 && !finishedNotifiedRef.current) {
+        finishedNotifiedRef.current = true;
+        onCustomerFinished(customer.id);
+      }
+      return;
+    }
+
+    // === ALL SEATS OCCUPIED: TAKE CUP AND WALK AWAY CALMLY ===
+    if (isLeavingHappy) {
+      sipActiveRef.current = false;
+      sitBlendRef.current = Math.max(0, sitBlendRef.current - dt * 3.5);
+      const targetLeaveZ = 4.25;
+      const dz = targetLeaveZ - pos.z;
+      const vx = Math.abs(dz) > 0.35 ? leaveDir * 1.4 : leaveDir * 3.6;
+      const vz = Math.abs(dz) > 0.12 ? Math.sign(dz) * 2.8 : 0;
+      pos.x += vx * dt;
+      pos.z += vz * dt;
+      groupRef.current.rotation.y = Math.atan2(vx, vz);
+      phaseRef.current += dt * 9.0;
+
+      if (Math.abs(pos.x) > 19 && !finishedNotifiedRef.current) {
+        finishedNotifiedRef.current = true;
+        onCustomerFinished(customer.id);
+      }
+      return;
+    }
+
+    // === WAITING IN QUEUE AT KIOSK COUNTER ===
+    sipActiveRef.current = false;
+    sitBlendRef.current = Math.max(0, sitBlendRef.current - dt * 3.5);
+    const dx = waitTargetX - pos.x;
+    const dz = waitTargetZ - pos.z;
     const dist = Math.hypot(dx, dz);
 
     if (dist > 0.08) {
@@ -556,9 +712,9 @@ function WaitingCustomerActor({
       groupRef.current.rotation.y = Math.atan2(dx, dz);
       phaseRef.current += dt * 9;
     } else {
-      pos.x = targetX;
-      pos.z = targetZ;
-      groupRef.current.rotation.y = targetFacingY;
+      pos.x = waitTargetX;
+      pos.z = waitTargetZ;
+      groupRef.current.rotation.y = Math.PI;
       phaseRef.current += dt * (isAngry ? 7.5 : 2.4);
       if (!arrivedNotifiedRef.current) {
         arrivedNotifiedRef.current = true;
@@ -568,23 +724,25 @@ function WaitingCustomerActor({
   });
 
   return (
-    <group ref={groupRef} position={[spawnX, targetY, 4.1]}>
+    <group ref={groupRef} position={[spawnX, waitTargetY, 4.1]}>
       <CartoonPersonModel
         shirtColor={customer.shirtColor}
         pantsColor="#1e3a8a"
         skinColor="#fed7aa"
         hairColor="#3b2f2f"
         phaseRef={phaseRef}
-        highlighted={highlighted && !isLeavingAngry}
-        wantsLemonade
+        sitBlendRef={sitBlendRef}
+        sipActiveRef={sipActiveRef}
+        highlighted={highlighted && isWaiting}
+        wantsLemonade={isWaiting}
+        holdingCup={holdingCup}
         requestedAddons={customer.requestedAddons}
         isAngry={isAngry}
         leavingAngry={isLeavingAngry}
-        isSeated={isActuallySeated}
       />
 
-      {/* Patience timer bar (100 -> 0: green -> yellow -> red) & anger '!' indicator above head once arrived */}
-      {(customer.arrived || isLeavingAngry) && (
+      {/* Patience timer bar (100 -> 0: green -> yellow -> red) & anger '!' indicator ONLY while waiting/angry */}
+      {(isWaiting || isLeavingAngry) && (customer.arrived || isLeavingAngry) && (
         <CustomerPatienceHUD
           patience={patienceRatio}
           isAngry={isAngry}
@@ -592,7 +750,7 @@ function WaitingCustomerActor({
         />
       )}
 
-      {highlighted && !isLeavingAngry && (
+      {highlighted && isWaiting && (
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
           <ringGeometry args={[0.55, 0.72, 24]} />
           <meshBasicMaterial color="#4ade80" />
@@ -606,14 +764,18 @@ interface TrafficAndCustomersProps {
   customers: CustomerOrderInfo[];
   highlightedCustomerId: string | null;
   servedNonce: number;
+  seatOccupancyRef: React.MutableRefObject<Record<string, string | null>>;
   onCustomerArrived: (customerId: string) => void;
+  onCustomerFinished: (customerId: string) => void;
 }
 
 export function TrafficAndCustomers({
   customers,
   highlightedCustomerId,
   servedNonce,
+  seatOccupancyRef,
   onCustomerArrived,
+  onCustomerFinished,
 }: TrafficAndCustomersProps) {
   return (
     <group>
@@ -627,14 +789,16 @@ export function TrafficAndCustomers({
         <AmbientPedestrian key={p.id} person={p} />
       ))}
 
-      {/* Active customers stopping at the lemonade kiosk */}
+      {/* Active customers (ordering at counter, sitting & drinking at café tables, or leaving) */}
       {customers.map((customer) => (
         <WaitingCustomerActor
           key={customer.id}
           customer={customer}
           highlighted={highlightedCustomerId === customer.id}
           servedNonce={servedNonce}
+          seatOccupancyRef={seatOccupancyRef}
           onCustomerArrived={onCustomerArrived}
+          onCustomerFinished={onCustomerFinished}
         />
       ))}
     </group>

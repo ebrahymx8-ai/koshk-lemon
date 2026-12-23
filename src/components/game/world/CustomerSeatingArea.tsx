@@ -2,7 +2,11 @@
 
 import { useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
-import { SEATING_SLOTS, SEATING_TABLES } from "@/lib/worldLayout";
+import {
+  SEATING_SLOTS,
+  SEATING_TABLES,
+  getActiveKioskSeatCount,
+} from "@/lib/worldLayout";
 import type { DayPhase } from "@/types/game";
 
 // Shared geometries & materials for paid customer patio seating (zero per-frame allocations)
@@ -48,16 +52,15 @@ export function CustomerSeatingArea({
   const chairPostRef = useRef<THREE.InstancedMesh>(null);
 
   const activeTables = useMemo(
-    () => (seatingLevel >= 2 ? SEATING_TABLES : SEATING_TABLES.slice(0, 1)),
+    () => (seatingLevel >= 1 ? SEATING_TABLES : SEATING_TABLES.slice(0, 2)),
     [seatingLevel]
   );
   const activeSeats = useMemo(
-    () => (seatingLevel >= 2 ? SEATING_SLOTS : SEATING_SLOTS.slice(0, 3)),
+    () => SEATING_SLOTS.slice(0, getActiveKioskSeatCount(seatingLevel)),
     [seatingLevel]
   );
 
   useLayoutEffect(() => {
-    if (seatingLevel <= 0) return;
     const dummy = new THREE.Object3D();
 
     if (tableTopRef.current && tableLegRef.current && tableBaseRef.current) {
@@ -112,10 +115,7 @@ export function CustomerSeatingArea({
       chairBackRef.current.instanceMatrix.needsUpdate = true;
       chairPostRef.current.instanceMatrix.needsUpdate = true;
     }
-  }, [seatingLevel, activeTables, activeSeats]);
-
-  // Strictly hidden until purchased (seatingOwned === true)
-  if (seatingLevel <= 0) return null;
+  }, [activeTables, activeSeats]);
 
   const isDeluxe = seatingLevel >= 2;
   const lampIntensity = timeOfDay === "night" ? 2.8 : timeOfDay === "sunset" ? 1.5 : 0.4;

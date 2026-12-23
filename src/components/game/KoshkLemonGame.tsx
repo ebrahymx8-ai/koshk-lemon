@@ -13,7 +13,6 @@ import {
   createInitialBranches,
   doAddonsMatchOrder,
   getAddonsOrderBonusPrice,
-  getAvailableSeatCount,
   getBranchDef,
   getBranchMaxQueueSize,
   getBranchUpgradeCost,
@@ -70,7 +69,12 @@ import {
   computeDistance3D,
   computeProximityGain,
 } from "@/lib/proximityVoice";
-import { PLAYER_SPAWN, type MachinePlacementPreview } from "@/lib/worldLayout";
+import {
+  PLAYER_SPAWN,
+  SEATING_SLOTS,
+  getActiveKioskSeatCount,
+  type MachinePlacementPreview,
+} from "@/lib/worldLayout";
 import { playGameSound } from "@/lib/sound";
 import type {
   LocalPlayerPose,
@@ -285,6 +289,10 @@ export function KoshkLemonGame() {
   const servedCustomerIdsRef = useRef<Set<string>>(new Set());
   const prepRef = useRef<PrepStationState>(prep);
   const addonStockRef = useRef<AddonStockMap>(addonStock);
+  // Live chair occupancy map (`seatId -> occupiedByCustomerId | null`), mutated via ref (zero useFrame setState)
+  const seatOccupancyRef = useRef<Record<string, string | null>>(
+    Object.fromEntries(SEATING_SLOTS.map((s) => [s.seatId, null]))
+  );
   const placementRotationRef = useRef<number>(0);
   const placementPreviewRef = useRef<MachinePlacementPreview>({
     active: false,
@@ -1063,10 +1071,6 @@ export function KoshkLemonGame() {
     () => getSeatingLevel(ownedUpgrades),
     [ownedUpgrades]
   );
-  const availableSeatCount = useMemo(
-    () => getAvailableSeatCount(seatingLevel),
-    [seatingLevel]
-  );
 
   const handleCustomerArrived = useCallback((customerId: string) => {
     setCustomers((prev) =>
@@ -1074,6 +1078,16 @@ export function KoshkLemonGame() {
         c.id === customerId && !c.arrived ? { ...c, arrived: true } : c
       )
     );
+  }, []);
+
+  const handleCustomerFinished = useCallback((customerId: string) => {
+    const occ = seatOccupancyRef.current;
+    for (const seatId of Object.keys(occ)) {
+      if (occ[seatId] === customerId) {
+        occ[seatId] = null;
+      }
+    }
+    setCustomers((prev) => prev.filter((c) => c.id !== customerId));
   }, []);
 
   // Trigger Round End Screen once mountain hits 0 (after final falling/rolling burst finishes)
@@ -1112,32 +1126,19 @@ export function KoshkLemonGame() {
     muted,
   ]);
 
-  // Periodically ensure customers arrive up to the active district's maxActiveCustomers (no mesh overlap + paid patio seating)
+  // Periodically ensure waiting customers arrive up to the active district's maxActiveCustomers (no mesh overlap)
   useEffect(() => {
     if (roundEnded) return;
     const interval = window.setInterval(() => {
       setCustomers((prev) => {
-        if (prev.length >= maxQueueSize) return prev;
-
-        // If paid customer seating is owned and has free chairs, seat incoming customers after first 2 at counter
-        const usedSeats = new Set(
-          prev
-            .filter((c) => c.seated && typeof c.seatIndex === "number")
-            .map((c) => c.seatIndex as number)
-        );
-        let assignedSeat: number | null = null;
-        if (availableSeatCount > 0 && prev.length >= 2) {
-          for (let s = 0; s < availableSeatCount; s++) {
-            if (!usedSeats.has(s)) {
-              assignedSeat = s;
-              break;
-            }
-          }
+        const waitingCustomers = prev.filter((c) => c.status === "waiting");
+        if (waitingCustomers.length >= maxQueueSize || prev.length >= maxQueueSize + 10) {
+          return prev;
         }
 
-        const usedSlots = new Set(prev.map((c) => c.slotIndex));
+        const usedSlots = new Set(waitingCustomers.map((c) => c.slotIndex));
         const freeSlot = [1, 2, 0, 3, 5, 6, 4, 7, 8].find((s) => !usedSlots.has(s));
-        if (freeSlot === undefined && assignedSeat === null) return prev;
+        if (freeSlot === undefined) return prev;
 
         const seq = customerSeqRef.current++;
         const template = CUSTOMER_PALETTE[seq % CUSTOMER_PALETTE.length];
@@ -1149,9 +1150,10 @@ export function KoshkLemonGame() {
             id: `cust-${seq}`,
             name: template.name,
             shirtColor: template.color,
-            slotIndex: freeSlot ?? seq % 9,
-            seatIndex: assignedSeat,
-            seated: assignedSeat !== null,
+            slotIndex: freeSlot,
+            seatId: null,
+            seatIndex: null,
+            seated: false,
             requestedAddons,
             patience: 100,
             maxPatienceSec: patienceSec,
@@ -1163,7 +1165,7 @@ export function KoshkLemonGame() {
       });
     }, customerSpawnMs);
     return () => window.clearInterval(interval);
-  }, [customerSpawnMs, maxQueueSize, availableSeatCount, patienceBonusSec, roundEnded]);
+  }, [customerSpawnMs, maxQueueSize, patienceBonusSec, roundEnded]);
 
   // Customer patience countdown (100 -> 0): faster drain when out of juice, slower when seated on paid seating
   useEffect(() => {
@@ -1933,9 +1935,39 @@ export function KoshkLemonGame() {
         servedCustomerIdsRef.current.add(servedId);
         const txId = `sale-${servedId}-${getPlayerId()}`;
 
+        // Reserve an empty café seat beside the kiosk if available; otherwise customer leaves happily with cup
+        const activeSeatLimit = getActiveKioskSeatCount(seatingLevel);
+        const occ = seatOccupancyRef.current;
+        let reservedSeatIndex: number | null = null;
+        let reservedSeatId: string | null = null;
+        for (let sIdx = 0; sIdx < activeSeatLimit; sIdx++) {
+          const spec = SEATING_SLOTS[sIdx];
+          if (spec && !occ[spec.seatId]) {
+            occ[spec.seatId] = servedId;
+            reservedSeatIndex = sIdx;
+            reservedSeatId = spec.seatId;
+            break;
+          }
+        }
+        const numericSeed = Number(servedId.replace(/\D/g, "")) || 1;
+        const drinkDurationSec = 6 + (numericSeed % 7); // 6..12 seconds drinking at table
+
         setHeldItem({ type: "none", count: 0 });
         setServedNonce((n) => n + 1);
-        setCustomers((prev) => prev.filter((c) => c.id !== servedId));
+        setCustomers((prev) =>
+          prev.map((c) =>
+            c.id === servedId
+              ? {
+                  ...c,
+                  status: reservedSeatId ? "drinking_at_seat" : "leaving_happy",
+                  seatId: reservedSeatId,
+                  seatIndex: reservedSeatIndex,
+                  seated: Boolean(reservedSeatId),
+                  drinkDurationSec,
+                }
+              : c
+          )
+        );
         commitEconomyTransaction({
           transactionId: txId,
           balanceDelta: finalPrice,
@@ -1944,7 +1976,12 @@ export function KoshkLemonGame() {
         });
 
         playGameSound("coin", muted);
-        pushToast(`💰 طلب مطابق تماماً! +${finalPrice} ريال`, "gold");
+        pushToast(
+          reservedSeatId
+            ? `💰 طلب مطابق (+${finalPrice} ريال) — جلس ${targetCustomer.name} ليشرب العصير!`
+            : `💰 طلب مطابق تماماً! +${finalPrice} ريال`,
+          "gold"
+        );
         break;
       }
 
@@ -2026,6 +2063,7 @@ export function KoshkLemonGame() {
     maxPitcherMl,
     customers,
     activeBranchId,
+    seatingLevel,
     cupSellPrice,
     handleToggleCupAddon,
     syncIfInRoom,
@@ -2256,6 +2294,9 @@ export function KoshkLemonGame() {
     clearLocalSave();
     localProcessedTxRef.current.clear();
     servedCustomerIdsRef.current.clear();
+    for (const s of SEATING_SLOTS) {
+      seatOccupancyRef.current[s.seatId] = null;
+    }
     const freshBranches = createInitialBranches();
     const freshStock = createInitialAddonStock();
     setBalance(0);
@@ -2487,6 +2528,9 @@ export function KoshkLemonGame() {
     roundStartedAtRef.current = Date.now();
     setHeldItem({ type: "none", count: 0 });
     setDroppedItems([]);
+    for (const s of SEATING_SLOTS) {
+      seatOccupancyRef.current[s.seatId] = null;
+    }
     setCustomers(INITIAL_CUSTOMERS);
     syncIfInRoom({ lemonPileCount: INITIAL_LEMON_PILE });
     pushToast("🍋 بدأت جولة جديدة بـ 100,000 ليمونة!", "gold");
@@ -2539,11 +2583,13 @@ export function KoshkLemonGame() {
         localPlayerId={localPlayerId}
         nearbyVoicePeers={nearbyVoicePeers}
         remotePresenceRef={remotePresenceRef}
+        seatOccupancyRef={seatOccupancyRef}
         onAimChange={setAimHit}
         onTriggerInteract={handleTriggerInteract}
         onTriggerDrop={handleTriggerDrop}
         onRotatePlacement={handleRotatePlacement}
         onCustomerArrived={handleCustomerArrived}
+        onCustomerFinished={handleCustomerFinished}
       />
 
       <GameHUD
@@ -2556,7 +2602,7 @@ export function KoshkLemonGame() {
         activeBranchId={activeBranchId}
         branches={branches}
         timeOfDay={timeOfDay}
-        activeCustomersCount={customers.length}
+        activeCustomersCount={customers.filter((c) => c.status === "waiting").length}
         maxActiveCustomers={maxQueueSize}
         cupSellPrice={cupSellPrice}
         openBranchesCount={openBranchesCount}

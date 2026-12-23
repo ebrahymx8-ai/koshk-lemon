@@ -303,18 +303,27 @@ export interface FloatingToast {
   tone: "gold" | "lemon" | "info" | "warn";
 }
 
+export interface CustomerSeatState {
+  seatId: string;
+  position: [number, number, number];
+  rotation: number;
+  occupiedByCustomerId: string | null;
+}
+
 export interface CustomerOrderInfo {
   id: string;
   name: string;
   shirtColor: string;
   slotIndex: number;
+  seatId?: string | null;
   seatIndex?: number | null;
   seated?: boolean;
   requestedAddons: JuiceAddonId[];
+  drinkDurationSec?: number;
   patience: number; // 0..100
   maxPatienceSec: number;
   arrived: boolean;
-  status: "waiting" | "leaving_angry";
+  status: "waiting" | "leaving_angry" | "drinking_at_seat" | "leaving_happy";
   tipBonus: number;
 }
 
