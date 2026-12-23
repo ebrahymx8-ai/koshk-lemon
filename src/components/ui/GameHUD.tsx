@@ -57,6 +57,7 @@ interface GameHUDProps {
   onPickIconScaleChange: (scale: number) => void;
   onKickPlayer: (playerId: string) => void;
   onOpenShop: () => void;
+  onOpenWorkshop: () => void;
   onOpenRoom: () => void;
   onOpenRoundEnd: () => void;
   onToggleMute: () => void;
@@ -155,6 +156,7 @@ export function GameHUD({
   onPickIconScaleChange,
   onKickPlayer,
   onOpenShop,
+  onOpenWorkshop,
   onOpenRoom,
   onOpenRoundEnd,
   onToggleMute,
@@ -421,6 +423,23 @@ export function GameHUD({
                 </span>
                 <kbd className="rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-bold">
                   B
+                </kbd>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenWorkshop();
+                }}
+                className="flex w-full cursor-pointer items-center justify-between rounded-2xl border-2 border-amber-300 bg-gradient-to-l from-amber-500 to-orange-500 px-4 py-2.5 text-sm font-black text-white shadow transition hover:brightness-110 active:scale-98"
+              >
+                <span className="flex items-center gap-2">
+                  <span>🔧</span>
+                  <span>ورشة العصارات 3D</span>
+                </span>
+                <kbd className="rounded bg-black/20 px-1.5 py-0.5 text-[10px] font-bold">
+                  U
                 </kbd>
               </button>
 

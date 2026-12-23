@@ -195,6 +195,8 @@ export function normalizePurchasedGear(
 
     result[id] = {
       itemId: id,
+      owned: true,
+      placedOnTable: !holderValid,
       location: holderValid ? "held" : "table",
       heldByPlayerId: holderValid ? holder : null,
       slotIndex,
@@ -213,7 +215,13 @@ function releaseGearHeldBy(
   for (const key of Object.keys(next) as ShopItemId[]) {
     const entry = next[key];
     if (entry && entry.location === "held" && entry.heldByPlayerId === playerId) {
-      next[key] = { ...entry, location: "table", heldByPlayerId: null };
+      next[key] = {
+        ...entry,
+        owned: true,
+        placedOnTable: true,
+        location: "table",
+        heldByPlayerId: null,
+      };
       changed = true;
     }
   }

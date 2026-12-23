@@ -58,6 +58,8 @@ interface GameSceneProps {
   aimHit: RawAimHit | null;
   uiModalOpen: boolean;
   chopAnimNonce: number;
+  squeezeAnimNonce: number;
+  pourAnimNonce: number;
   servedNonce: number;
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   dropPosRef: React.MutableRefObject<[number, number, number]>;
@@ -100,6 +102,8 @@ export function GameScene({
   aimHit,
   uiModalOpen,
   chopAnimNonce,
+  squeezeAnimNonce,
+  pourAnimNonce,
   servedNonce,
   mobileInputRef,
   dropPosRef,
@@ -157,6 +161,8 @@ export function GameScene({
           ownedUpgrades={ownedUpgrades}
           highlightedStation={aimHit?.station ?? null}
           chopAnimNonce={chopAnimNonce}
+          squeezeAnimNonce={squeezeAnimNonce}
+          pourAnimNonce={pourAnimNonce}
         />
 
         {/* Slow Animated Lemon Carrier Worker (Mountain <-> Kiosk raw delivery only; no cut/squeeze/money) */}
@@ -222,6 +228,7 @@ export function GameScene({
           heldItem={heldItem}
           activeTool={activeTool}
           pickAnimNonce={pickAnimNonce}
+          pourAnimNonce={pourAnimNonce}
           moveSpeed={moveSpeed}
           mobileInputRef={mobileInputRef}
           dropPosRef={dropPosRef}

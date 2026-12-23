@@ -37,6 +37,7 @@ interface ShopModalProps {
   onUpgradeBranch: (branchId: BranchId) => void;
   onHireBranchWorker: (branchId: BranchId) => void;
   onResetSave: () => void;
+  onOpenWorkshop: () => void;
   onClose: () => void;
 }
 
@@ -66,6 +67,7 @@ export function ShopModal({
   onUpgradeBranch,
   onHireBranchWorker,
   onResetSave,
+  onOpenWorkshop,
   onClose,
 }: ShopModalProps) {
   const [activeTab, setActiveTab] = useState<ShopTab>("gathering");
@@ -118,6 +120,13 @@ export function ShopModal({
               </div>
               <div className="text-lg font-black leading-tight">{balance} ريال</div>
             </div>
+            <button
+              type="button"
+              onClick={onOpenWorkshop}
+              className="cursor-pointer rounded-2xl border-2 border-yellow-200 bg-slate-900 px-3 py-2 text-xs font-black text-yellow-300 shadow transition hover:bg-slate-800 active:scale-95"
+            >
+              🔧 ورشة 3D
+            </button>
             <button
               type="button"
               onClick={onClose}

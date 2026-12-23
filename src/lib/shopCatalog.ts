@@ -96,7 +96,77 @@ export const SHOP_ITEMS: ShopItem[] = [
     effectLabel: "سعة الحمل: 24 ليمونة",
   },
 
-  // === 2. أجهزة التحضير ===
+  // === 2. العصارات ومكمّلات السعة وأجهزة التحضير (كلها مقفلة افتراضياً owned: false) ===
+  {
+    id: "hand_juicer",
+    category: "prep",
+    name: "عصارة يدوية (Hand Juicer)",
+    description: "مخروط عصر بسيط للبداية بسرعة هادئة وسعة صغيرة (+50 مل/ليمونة، سعة +150 مل).",
+    price: 35,
+    icon: "🍋",
+    accent: "#eab308",
+    effectLabel: "كبس 1 حبة • +50 مل • سعة +150 مل",
+  },
+  {
+    id: "lever_press",
+    category: "prep",
+    name: "عصارة رافعة (Lever Press)",
+    description: "ذراع علوي ينزل على الليمون مع أسطوانة شفافة يتناقص العصير فيها أثناء الصب.",
+    price: 120,
+    icon: "🔧",
+    accent: "#f59e0b",
+    effectLabel: "كبس 2 حبة • +90 مل • سعة +350 مل",
+  },
+  {
+    id: "chopping_lever",
+    category: "prep",
+    name: "عصارة تقطيع وكبس (Chopping Lever)",
+    description: "ضغط متعدد النقاط يعصر ويكبس 4 حبات دفعة واحدة بقوة عالية.",
+    price: 260,
+    icon: "⚙️",
+    accent: "#10b981",
+    effectLabel: "كبس 4 حبات • +130 مل • سعة +600 مل",
+  },
+  {
+    id: "twin_press",
+    category: "prep",
+    name: "عصارة مزدوجة (Twin Press)",
+    description: "عصارة صناعية مزدوجة عالية السرعة بأعلى إنتاجية لطلبات الذروة!",
+    price: 480,
+    icon: "🏭",
+    accent: "#2563eb",
+    effectLabel: "كبس 6 حبات • +180 مل • سعة +1000 مل",
+  },
+  {
+    id: "lemonade_pail",
+    category: "prep",
+    name: "سطل الليمون (Lemonade Pail)",
+    description: "سطل حفظ وتعبئة واسع يرفع سعة العصير +450 مل ويسرّع التعبئة.",
+    price: 95,
+    icon: "🪣",
+    accent: "#facc15",
+    effectLabel: "سعة +450 مل • تعبئة أسرع",
+  },
+  {
+    id: "barrel_cart",
+    category: "prep",
+    name: "عربة البرميل (Barrel Cart)",
+    description: "برميل خشبي متنقل على عجلات يزيد السعة +900 مل وسرعة الحركة +12%.",
+    price: 240,
+    icon: "🛢️",
+    accent: "#b45309",
+    effectLabel: "سعة +900 مل • حركة +12%",
+  },
+  {
+    id: "gravity_pipe",
+    category: "prep",
+    name: "أنبوب الجاذبية (Gravity Pipe)",
+    description: "أنبوب توزيع علوي شفاف يربط العصارة بالأكواب لرفع السعة +1200 مل وسرعة التوزيع.",
+    price: 420,
+    icon: "🧪",
+    accent: "#06b6d4",
+    effectLabel: "سعة +1200 مل • توزيع فوري",
+  },
   {
     id: "cutting_board",
     category: "prep",
@@ -120,22 +190,22 @@ export const SHOP_ITEMS: ShopItem[] = [
   {
     id: "manual_juicer",
     category: "prep",
-    name: "عصارة يدوية",
-    description: "تستخرج كمية عصير أكبر (+50%) من كل ليمونة مقطّعة.",
+    name: "مخروط عصر إضافي",
+    description: "قطعة عصر مساعدة تضيف +40 مل إضافي من كل ليمونة مقطّعة.",
     price: 85,
     icon: "🍋",
     accent: "#eab308",
-    effectLabel: "عصير +50%",
+    effectLabel: "عصير +40 مل إضافي",
   },
   {
     id: "electric_juicer",
     category: "prep",
-    name: "عصارة كهربائية",
-    description: "عصر كهربائي سريع بمضاعفة كمية العصير (×2)!",
+    name: "محرك عصر كهربائي",
+    description: "محرك كهربائي مساند يضاعف كفاءة العصر ويضيف +80 مل لكل حبة.",
     price: 160,
     icon: "🔌",
     accent: "#3b82f6",
-    effectLabel: "عصير مضاعف ×2",
+    effectLabel: "عصير +80 مل إضافي",
   },
   {
     id: "ice_mint_blender",
@@ -387,24 +457,155 @@ export function getCarryLimit(owned: ShopItemId[], kioskLevel = 1): number {
   return base + getKioskLevelDef(kioskLevel).carryBonus;
 }
 
+export type JuicerTierId =
+  | "none"
+  | "hand_juicer"
+  | "lever_press"
+  | "chopping_lever"
+  | "twin_press";
+
+export interface WorkshopPartMeta {
+  id: ShopItemId;
+  group: "juicer" | "accessory";
+  subtitle: string;
+  capacityBonusMl: number;
+  batchSize: number;
+  yieldBonusMl: number;
+  speedRating: number; // 1..5 visual rating
+}
+
+export const WORKSHOP_PARTS: WorkshopPartMeta[] = [
+  {
+    id: "hand_juicer",
+    group: "juicer",
+    subtitle: "Hand Juicer — مخروط عصر يدوي للبداية",
+    capacityBonusMl: 150,
+    batchSize: 1,
+    yieldBonusMl: 50,
+    speedRating: 2,
+  },
+  {
+    id: "lever_press",
+    group: "juicer",
+    subtitle: "Lever Press — ذراع كبس علوي + أسطوانة شفافة",
+    capacityBonusMl: 350,
+    batchSize: 2,
+    yieldBonusMl: 90,
+    speedRating: 3,
+  },
+  {
+    id: "chopping_lever",
+    group: "juicer",
+    subtitle: "Chopping Lever — كبس وتقطيع متعدد النقاط",
+    capacityBonusMl: 600,
+    batchSize: 4,
+    yieldBonusMl: 130,
+    speedRating: 4,
+  },
+  {
+    id: "twin_press",
+    group: "juicer",
+    subtitle: "Industrial Twin Press — عصارة مزدوجة عالية السرعة",
+    capacityBonusMl: 1000,
+    batchSize: 6,
+    yieldBonusMl: 180,
+    speedRating: 5,
+  },
+  {
+    id: "lemonade_pail",
+    group: "accessory",
+    subtitle: "Lemonade Pail — سطل سعة إضافية وتعبئة سريعة",
+    capacityBonusMl: 450,
+    batchSize: 0,
+    yieldBonusMl: 0,
+    speedRating: 3,
+  },
+  {
+    id: "barrel_cart",
+    group: "accessory",
+    subtitle: "Barrel Cart — برميل متنقل بسعة كبيرة وسرعة حركة",
+    capacityBonusMl: 900,
+    batchSize: 0,
+    yieldBonusMl: 0,
+    speedRating: 4,
+  },
+  {
+    id: "gravity_pipe",
+    group: "accessory",
+    subtitle: "Gravity Pipe — أنبوب جاذبية للتعبئة والتوزيع السريع",
+    capacityBonusMl: 1200,
+    batchSize: 0,
+    yieldBonusMl: 0,
+    speedRating: 5,
+  },
+];
+
+export function getActiveJuicerTier(owned: ShopItemId[]): JuicerTierId {
+  if (owned.includes("twin_press")) return "twin_press";
+  if (owned.includes("chopping_lever")) return "chopping_lever";
+  if (owned.includes("lever_press")) return "lever_press";
+  if (owned.includes("hand_juicer")) return "hand_juicer";
+  return "none";
+}
+
+/**
+ * Maximum cut lemons pressed in a single squeeze action.
+ * Strictly 1 unless an advanced juicer tier is genuinely owned (`owned: true`).
+ */
+export function getJuicerBatchSize(owned: ShopItemId[]): number {
+  const tier = getActiveJuicerTier(owned);
+  switch (tier) {
+    case "twin_press":
+      return 6;
+    case "chopping_lever":
+      return 4;
+    case "lever_press":
+      return 2;
+    case "hand_juicer":
+    case "none":
+      return 1;
+  }
+}
+
 export function getPlayerMoveSpeed(owned: ShopItemId[]): number {
-  return owned.includes("transport_cart") ? 9.2 : 7.6;
+  let speed = 7.6;
+  if (owned.includes("transport_cart")) speed += 1.6;
+  if (owned.includes("barrel_cart")) speed += 0.9;
+  return speed;
 }
 
 export function getChopsRequired(owned: ShopItemId[]): number {
-  return owned.includes("cutting_board") || owned.includes("fast_knives") ? 1 : 2;
+  return owned.includes("cutting_board") ||
+    owned.includes("fast_knives") ||
+    owned.includes("chopping_lever") ||
+    owned.includes("twin_press")
+    ? 1
+    : 2;
 }
 
 export function getJuicePerLemonMl(owned: ShopItemId[]): number {
   let ml = 100;
-  if (owned.includes("electric_juicer")) ml = 200;
-  else if (owned.includes("manual_juicer")) ml = 150;
+  const tier = getActiveJuicerTier(owned);
+  if (tier === "twin_press") ml += 180;
+  else if (tier === "chopping_lever") ml += 130;
+  else if (tier === "lever_press") ml += 90;
+  else if (tier === "hand_juicer") ml += 50;
+
+  if (owned.includes("electric_juicer")) ml += 80;
+  else if (owned.includes("manual_juicer")) ml += 40;
   if (owned.includes("fast_knives")) ml += 30;
   return ml;
 }
 
 export function getMaxPitcherJuiceMl(owned: ShopItemId[], kioskLevel = 1): number {
   let cap = BASE_PITCHER_JUICE_ML + getKioskLevelDef(kioskLevel).pitcherBonusMl;
+  if (owned.includes("hand_juicer")) cap += 150;
+  if (owned.includes("lever_press")) cap += 350;
+  if (owned.includes("chopping_lever")) cap += 600;
+  if (owned.includes("twin_press")) cap += 1000;
+  if (owned.includes("lemonade_pail")) cap += 450;
+  if (owned.includes("barrel_cart")) cap += 900;
+  if (owned.includes("gravity_pipe")) cap += 1200;
   if (owned.includes("ice_mint_blender")) cap += 350;
   if (owned.includes("auto_cup_dispenser")) cap += 450;
   return cap;

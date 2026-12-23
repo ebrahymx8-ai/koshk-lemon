@@ -48,6 +48,7 @@ interface FirstPersonControllerProps {
   heldItem: HeldItem;
   activeTool: PlayerToolKind;
   pickAnimNonce: number;
+  pourAnimNonce: number;
   moveSpeed: number;
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   dropPosRef: React.MutableRefObject<[number, number, number]>;
@@ -162,6 +163,7 @@ export function FirstPersonController({
   heldItem,
   activeTool,
   pickAnimNonce,
+  pourAnimNonce,
   moveSpeed,
   mobileInputRef,
   dropPosRef,
@@ -180,6 +182,9 @@ export function FirstPersonController({
   const isLockedRef = useRef<boolean>(false);
   const lastPickNonceRef = useRef<number>(pickAnimNonce);
   const pickTimerRef = useRef<number>(0);
+  const lastPourNonceRef = useRef<number>(pourAnimNonce);
+  const pourFillTimerRef = useRef<number>(0);
+  const heldCupJuiceRef = useRef<THREE.Mesh>(null);
 
   useEffect(() => {
     if (pickAnimNonce !== lastPickNonceRef.current) {
@@ -187,6 +192,13 @@ export function FirstPersonController({
       pickTimerRef.current = 0.32;
     }
   }, [pickAnimNonce]);
+
+  useEffect(() => {
+    if (pourAnimNonce !== lastPourNonceRef.current) {
+      lastPourNonceRef.current = pourAnimNonce;
+      pourFillTimerRef.current = 0.42;
+    }
+  }, [pourAnimNonce]);
 
   // Scratch vectors & velocity state to avoid any per-frame allocations
   const forwardVec = useRef(new THREE.Vector3());
@@ -343,25 +355,49 @@ export function FirstPersonController({
       );
     }
 
-    // Position first-person right hand & handSocket with idle breath, walk bob & pick reach
+    // Position first-person hands & tray/handSocket with velocity-coupled sway, breath & pick reach
     if (pickTimerRef.current > 0) {
       pickTimerRef.current = Math.max(0, pickTimerRef.current - dt);
     }
+    if (pourFillTimerRef.current > 0) {
+      pourFillTimerRef.current = Math.max(0, pourFillTimerRef.current - dt);
+    }
+    if (heldCupJuiceRef.current) {
+      const fillProg =
+        pourFillTimerRef.current > 0 ? 1 - pourFillTimerRef.current / 0.42 : 1;
+      const clamped = Math.max(0.12, Math.min(1, fillProg));
+      heldCupJuiceRef.current.scale.set(1, clamped, 1);
+      heldCupJuiceRef.current.position.y = -0.095 + 0.08 * clamped;
+    }
     if (heldGroupRef.current) {
       const t = state.clock.getElapsedTime();
-      const breathY = Math.sin(t * 2.4) * 0.009;
-      const bobX = isMoving ? Math.cos(walkBobRef.current * 0.5) * 0.024 : 0;
-      const bobY = isMoving ? Math.abs(Math.sin(walkBobRef.current * 0.5)) * 0.024 : 0;
+      const speedNorm = Math.min(1.5, Math.sqrt(speedSq) / 7.6);
+      const breathY = Math.sin(t * 2.4) * 0.008;
+      const bobX = isMoving
+        ? Math.cos(walkBobRef.current * 0.5) * 0.026 * speedNorm
+        : 0;
+      const bobY = isMoving
+        ? Math.abs(Math.sin(walkBobRef.current * 0.5)) * 0.022 * speedNorm
+        : 0;
+      const swayRoll = isMoving
+        ? Math.sin(walkBobRef.current * 0.5) * 0.042 * speedNorm
+        : Math.sin(t * 1.4) * 0.008;
       const pickReach =
         pickTimerRef.current > 0
           ? Math.sin((pickTimerRef.current / 0.32) * Math.PI)
           : 0;
+      const isTwoHandedTray =
+        heldItem.type === "lemonade_cup" ||
+        (heldItem.type === "whole_lemon" &&
+          (heldItem.count >= 4 || activeTool === "basket")) ||
+        Boolean(equippedGearId);
 
       heldGroupRef.current.position.copy(cam.position);
       heldGroupRef.current.quaternion.copy(cam.quaternion);
-      heldGroupRef.current.translateX(0.36 + bobX);
-      heldGroupRef.current.translateY(-0.3 - bobY + breathY - pickReach * 0.06);
-      heldGroupRef.current.translateZ(-0.6 - pickReach * 0.22);
+      heldGroupRef.current.translateX((isTwoHandedTray ? 0.0 : 0.34) + bobX);
+      heldGroupRef.current.translateY(-0.31 - bobY + breathY - pickReach * 0.055);
+      heldGroupRef.current.translateZ(-0.62 - pickReach * 0.2);
+      heldGroupRef.current.rotateZ(swayRoll);
     }
 
     // Publish live 3D player position, velocity & yaw locally (never overwritten by Firestore!)
@@ -529,7 +565,7 @@ export function FirstPersonController({
         }}
       />
 
-      {/* First-Person Animated Hand & Held Item Socket */}
+      {/* First-Person Animated Hands, Cup Tray & Held Item Socket */}
       <group
         ref={heldGroupRef}
         visible={
@@ -538,8 +574,20 @@ export function FirstPersonController({
           activeTool === "scoop"
         }
       >
-        {/* Cartoon Right Forearm & Hand gripping the handSocket */}
-        <group position={[0.04, -0.14, 0.14]} rotation={[0.45, -0.2, 0.12]}>
+        {/* Cartoon Right Forearm & Hand */}
+        <group
+          position={[
+            heldItem.type === "lemonade_cup" ||
+            (heldItem.type === "whole_lemon" &&
+              (heldItem.count >= 4 || activeTool === "basket")) ||
+            Boolean(equippedGearId)
+              ? 0.24
+              : 0.04,
+            -0.12,
+            0.12,
+          ]}
+          rotation={[0.45, -0.2, 0.12]}
+        >
           <mesh position={[0, -0.11, 0.08]} rotation={[0.55, 0, 0]}>
             <capsuleGeometry args={[0.048, 0.2, 6, 8]} />
             <meshStandardMaterial color="#ef4444" roughness={0.6} />
@@ -553,6 +601,27 @@ export function FirstPersonController({
             <meshStandardMaterial color="#fed7aa" roughness={0.6} />
           </mesh>
         </group>
+
+        {/* Cartoon Left Forearm & Hand (visible when holding Cup Tray, Full Basket, or Workshop Gear) */}
+        {(heldItem.type === "lemonade_cup" ||
+          (heldItem.type === "whole_lemon" &&
+            (heldItem.count >= 4 || activeTool === "basket")) ||
+          Boolean(equippedGearId)) && (
+          <group position={[-0.24, -0.12, 0.12]} rotation={[0.45, 0.2, -0.12]}>
+            <mesh position={[0, -0.11, 0.08]} rotation={[0.55, 0, 0]}>
+              <capsuleGeometry args={[0.048, 0.2, 6, 8]} />
+              <meshStandardMaterial color="#ef4444" roughness={0.6} />
+            </mesh>
+            <mesh position={[0, 0.01, -0.02]}>
+              <sphereGeometry args={[0.064, 10, 10]} />
+              <meshStandardMaterial color="#fed7aa" roughness={0.6} />
+            </mesh>
+            <mesh position={[0.045, 0.025, -0.04]}>
+              <sphereGeometry args={[0.028, 8, 8]} />
+              <meshStandardMaterial color="#fed7aa" roughness={0.6} />
+            </mesh>
+          </group>
+        )}
 
         {/* Hand Socket: Single/Few Whole Lemons */}
         {heldItem.type === "whole_lemon" &&
@@ -616,36 +685,48 @@ export function FirstPersonController({
           </group>
         )}
 
-        {/* Hand Socket: Lemonade Cup with Red Straw */}
+        {/* Hand Socket: Two-Handed Serving Tray + Gradually Filling Lemonade Cup */}
         {heldItem.type === "lemonade_cup" && (
-          <group rotation={[0.08, 0, -0.06]}>
-            <mesh>
-              <cylinderGeometry args={[0.085, 0.064, 0.21, 16]} />
-              <meshStandardMaterial
-                color="#fef9c3"
-                transparent
-                opacity={0.75}
-                roughness={0.18}
-              />
+          <group position={[0, -0.06, -0.04]} rotation={[0.08, 0, 0]}>
+            {/* Serving Tray */}
+            <mesh position={[0, -0.04, 0]}>
+              <boxGeometry args={[0.42, 0.024, 0.26]} />
+              <meshStandardMaterial color="#f59e0b" roughness={0.55} />
             </mesh>
-            <mesh position={[0, -0.015, 0]}>
-              <cylinderGeometry args={[0.076, 0.058, 0.165, 16]} />
-              <meshStandardMaterial
-                color="#ffe600"
-                emissive="#facc15"
-                emissiveIntensity={0.35}
-              />
+            <mesh position={[0, -0.026, 0]}>
+              <boxGeometry args={[0.37, 0.012, 0.21]} />
+              <meshStandardMaterial color="#fef3c7" roughness={0.6} />
             </mesh>
-            <mesh position={[0.025, 0.13, 0]} rotation={[0, 0, -0.2]}>
-              <cylinderGeometry args={[0.012, 0.012, 0.16, 8]} />
-              <meshStandardMaterial color="#ff2a3a" />
-            </mesh>
+            {/* Cup with Smooth Gradual Fill Liquid */}
+            <group position={[0, 0.09, 0]}>
+              <mesh>
+                <cylinderGeometry args={[0.085, 0.064, 0.21, 16]} />
+                <meshStandardMaterial
+                  color="#fef9c3"
+                  transparent
+                  opacity={0.75}
+                  roughness={0.18}
+                />
+              </mesh>
+              <mesh ref={heldCupJuiceRef} position={[0, -0.015, 0]}>
+                <cylinderGeometry args={[0.076, 0.058, 0.165, 16]} />
+                <meshStandardMaterial
+                  color="#ffe600"
+                  emissive="#facc15"
+                  emissiveIntensity={0.35}
+                />
+              </mesh>
+              <mesh position={[0.025, 0.13, 0]} rotation={[0, 0, -0.2]}>
+                <cylinderGeometry args={[0.012, 0.012, 0.16, 8]} />
+                <meshStandardMaterial color="#ff2a3a" />
+              </mesh>
+            </group>
           </group>
         )}
 
         {/* Hand Socket: Purchased Gear Item picked up from Kiosk Gear Table */}
         {heldItem.type === "none" && equippedGearId && (
-          <group position={[-0.03, -0.06, -0.05]} rotation={[0.15, -0.35, 0]}>
+          <group position={[0, -0.07, -0.04]} rotation={[0.12, -0.25, 0]}>
             <GearItemMesh itemId={equippedGearId} scale={0.95} />
           </group>
         )}

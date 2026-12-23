@@ -6,6 +6,7 @@ import * as THREE from "three";
 import {
   CUP_JUICE_COST_ML,
   INITIAL_LEMON_PILE,
+  getActiveJuicerTier,
 } from "@/lib/shopCatalog";
 import { STATION_POSITIONS } from "@/lib/worldLayout";
 import type { PrepStationState, ShopItemId, StationId } from "@/types/game";
@@ -20,6 +21,8 @@ interface LemonadeKioskProps {
   ownedUpgrades: ShopItemId[];
   highlightedStation: StationId | null;
   chopAnimNonce: number;
+  squeezeAnimNonce: number;
+  pourAnimNonce: number;
 }
 
 interface LemonSlot {
@@ -155,18 +158,22 @@ function LemonPile({
       const p = pool[idx];
       if (!p) continue;
 
-      // Prefer front/side angles facing the player along +Z so falling lemons are clearly visible
-      const spreadAngle =
-        Math.PI * 0.5 + (Math.random() - 0.5) * Math.PI * 1.45;
+      // First ~30% pull visibly toward the player/kiosk (+Z) while the rest tumble down the pyramid slopes
+      const isPullArc = i < Math.ceil(spawnAmount * 0.35);
+      const spreadAngle = isPullArc
+        ? Math.PI * 0.5 + (Math.random() - 0.5) * 0.55
+        : Math.PI * 0.5 + (Math.random() - 0.5) * Math.PI * 1.45;
       const startR = slopeRadius * (0.55 + Math.random() * 0.55);
-      const outSpeed = 1.45 + Math.random() * 2.15;
+      const outSpeed = isPullArc
+        ? 2.8 + Math.random() * 1.6
+        : 1.45 + Math.random() * 2.15;
 
       p.active = true;
       p.x = Math.cos(spreadAngle) * startR;
       p.y = topHeight * (0.55 + Math.random() * 0.45);
       p.z = Math.sin(spreadAngle) * startR;
       p.vx = Math.cos(spreadAngle) * outSpeed;
-      p.vy = 1.2 + Math.random() * 2.1;
+      p.vy = isPullArc ? 2.4 + Math.random() * 1.4 : 1.2 + Math.random() * 2.1;
       p.vz = Math.sin(spreadAngle) * outSpeed;
       p.rx = Math.random() * Math.PI;
       p.ry = Math.random() * Math.PI;
@@ -456,19 +463,44 @@ export function LemonadeKiosk({
   ownedUpgrades,
   highlightedStation,
   chopAnimNonce,
+  squeezeAnimNonce,
+  pourAnimNonce,
 }: LemonadeKioskProps) {
   const knifeRef = useRef<THREE.Group>(null);
   const lastChopRef = useRef<number>(chopAnimNonce);
   const chopTimerRef = useRef<number>(0);
+
+  // Dedicated juicer press & gradual cup-fill animation refs (zero setState in useFrame)
+  const lastSqueezeRef = useRef<number>(squeezeAnimNonce);
+  const squeezeTimerRef = useRef<number>(0);
+  const lastPourRef = useRef<number>(pourAnimNonce);
+  const pourTimerRef = useRef<number>(0);
+  const displayJuiceRatioRef = useRef<number>(0);
+
+  const pitcherJuiceMeshRef = useRef<THREE.Mesh>(null);
   const electricRotorRef = useRef<THREE.Mesh>(null);
+  const leverArmRef = useRef<THREE.Group>(null);
+  const chopPressHeadRef = useRef<THREE.Group>(null);
+  const twinPistonARef = useRef<THREE.Group>(null);
+  const twinPistonBRef = useRef<THREE.Group>(null);
+  const gravityFlowRef = useRef<THREE.Mesh>(null);
+  const activeCupFillRef = useRef<THREE.Mesh>(null);
   const crownRef = useRef<THREE.Group>(null);
 
+  const juicerTier = getActiveJuicerTier(ownedUpgrades);
   const hasUpgradedBoard =
-    ownedUpgrades.includes("cutting_board") || ownedUpgrades.includes("fast_knives");
-  const hasManualJuicer = ownedUpgrades.includes("manual_juicer");
+    ownedUpgrades.includes("cutting_board") ||
+    ownedUpgrades.includes("fast_knives") ||
+    juicerTier === "chopping_lever" ||
+    juicerTier === "twin_press";
+  const hasManualJuicer =
+    ownedUpgrades.includes("manual_juicer") || juicerTier === "hand_juicer";
   const hasElectricJuicer = ownedUpgrades.includes("electric_juicer");
   const hasBlender = ownedUpgrades.includes("ice_mint_blender");
   const hasCupDispenser = ownedUpgrades.includes("auto_cup_dispenser");
+  const hasLemonadePail = ownedUpgrades.includes("lemonade_pail");
+  const hasBarrelCart = ownedUpgrades.includes("barrel_cart");
+  const hasGravityPipe = ownedUpgrades.includes("gravity_pipe");
   const hasNeonSign = ownedUpgrades.includes("neon_sign");
   const hasLoudspeaker = ownedUpgrades.includes("loudspeaker");
   const hasPrepWorker = ownedUpgrades.includes("worker_prep");
@@ -481,10 +513,32 @@ export function LemonadeKiosk({
     }
   }, [chopAnimNonce]);
 
+  useEffect(() => {
+    if (squeezeAnimNonce !== lastSqueezeRef.current) {
+      lastSqueezeRef.current = squeezeAnimNonce;
+      squeezeTimerRef.current = 0.42;
+    }
+  }, [squeezeAnimNonce]);
+
+  useEffect(() => {
+    if (pourAnimNonce !== lastPourRef.current) {
+      lastPourRef.current = pourAnimNonce;
+      pourTimerRef.current = 0.48;
+    }
+  }, [pourAnimNonce]);
+
+  const targetJuiceFillRatio = Math.min(
+    1,
+    prep.pitcherJuiceMl / Math.max(100, maxPitcherMl)
+  );
+
   useFrame(({ clock }, delta) => {
+    const dt = Math.min(delta, 0.05);
+    const t = clock.getElapsedTime();
+
     if (knifeRef.current) {
       if (chopTimerRef.current > 0) {
-        chopTimerRef.current = Math.max(0, chopTimerRef.current - delta);
+        chopTimerRef.current = Math.max(0, chopTimerRef.current - dt);
         const p = Math.sin((chopTimerRef.current / 0.24) * Math.PI);
         knifeRef.current.position.y = 0.14 + p * 0.22;
         knifeRef.current.rotation.z = -p * 0.65;
@@ -493,11 +547,89 @@ export function LemonadeKiosk({
         knifeRef.current.rotation.z = 0;
       }
     }
-    if (electricRotorRef.current && hasElectricJuicer) {
-      electricRotorRef.current.rotation.y += delta * 5.5;
+
+    // Step squeeze & pour timers
+    if (squeezeTimerRef.current > 0) {
+      squeezeTimerRef.current = Math.max(0, squeezeTimerRef.current - dt);
     }
+    if (pourTimerRef.current > 0) {
+      pourTimerRef.current = Math.max(0, pourTimerRef.current - dt);
+    }
+    const squeezePulse =
+      squeezeTimerRef.current > 0
+        ? Math.sin((squeezeTimerRef.current / 0.42) * Math.PI)
+        : 0;
+
+    // Smoothly interpolate translucent pitcher/cylinder juice column (rises on squeeze, drops on pour)
+    displayJuiceRatioRef.current = THREE.MathUtils.lerp(
+      displayJuiceRatioRef.current,
+      targetJuiceFillRatio,
+      1 - Math.exp(-8.5 * dt)
+    );
+    const smoothRatio = displayJuiceRatioRef.current;
+    if (pitcherJuiceMeshRef.current) {
+      const visible = smoothRatio > 0.015;
+      pitcherJuiceMeshRef.current.visible = visible;
+      if (visible) {
+        pitcherJuiceMeshRef.current.scale.set(1, smoothRatio, 1);
+        const baseOffset = hasElectricJuicer || juicerTier === "twin_press" ? 0.18 : 0.06;
+        pitcherJuiceMeshRef.current.position.y = baseOffset + (0.44 * smoothRatio) / 2;
+      }
+    }
+
+    // Tier-specific juicer press animations
+    if (electricRotorRef.current) {
+      const spinSpeed = hasElectricJuicer
+        ? 5.5 + squeezePulse * 8
+        : squeezePulse > 0
+          ? 9.5
+          : 0;
+      electricRotorRef.current.rotation.y += dt * spinSpeed;
+      electricRotorRef.current.position.y =
+        (hasElectricJuicer ? 0.72 : 0.6) - squeezePulse * 0.05;
+    }
+
+    // Lever Press overhead arm drops down smoothly onto lemon
+    if (leverArmRef.current) {
+      leverArmRef.current.rotation.x = -0.42 + squeezePulse * 0.92;
+    }
+
+    // Chopping Lever multi-point press head slams straight down along twin rails
+    if (chopPressHeadRef.current) {
+      chopPressHeadRef.current.position.y = 0.68 - squeezePulse * 0.24;
+    }
+
+    // Industrial Twin Press dual high-speed alternating pistons
+    if (twinPistonARef.current && twinPistonBRef.current) {
+      const activePhase =
+        squeezeTimerRef.current > 0
+          ? Math.sin(t * 24) * 0.5 + 0.5
+          : Math.sin(t * 3.2) * 0.12 + 0.12;
+      const activePhaseB =
+        squeezeTimerRef.current > 0
+          ? Math.sin(t * 24 + Math.PI) * 0.5 + 0.5
+          : Math.sin(t * 3.2 + Math.PI) * 0.12 + 0.12;
+      twinPistonARef.current.position.y = 0.72 - activePhase * 0.18;
+      twinPistonBRef.current.position.y = 0.72 - activePhaseB * 0.18;
+    }
+
+    // Gravity Pipe juice glow pulse when pouring into cups
+    if (gravityFlowRef.current) {
+      const pulse = pourTimerRef.current > 0 ? 1.15 : targetJuiceFillRatio > 0.05 ? 0.85 : 0.35;
+      gravityFlowRef.current.scale.set(pulse, 1, pulse);
+    }
+
+    // Gradual cup fill liquid animation right after pouring
+    if (activeCupFillRef.current) {
+      const fillProg =
+        pourTimerRef.current > 0 ? 1 - pourTimerRef.current / 0.48 : 1;
+      const clampedFill = Math.max(0.12, Math.min(1, fillProg));
+      activeCupFillRef.current.scale.set(1, clampedFill, 1);
+      activeCupFillRef.current.position.y = -0.09 + 0.08 * clampedFill;
+    }
+
     if (crownRef.current && kioskLevel >= 5) {
-      crownRef.current.rotation.y = clock.getElapsedTime() * 1.1;
+      crownRef.current.rotation.y = t * 1.1;
     }
   });
 
@@ -518,7 +650,6 @@ export function LemonadeKiosk({
     }));
   }, [awningWidth, kioskLevel]);
 
-  const juiceFillRatio = Math.min(1, prep.pitcherJuiceMl / Math.max(100, maxPitcherMl));
   const readyCupSlots = Math.min(
     4,
     prep.readyCupsOnCounter + Math.floor(prep.pitcherJuiceMl / CUP_JUICE_COST_ML)
@@ -725,6 +856,78 @@ export function LemonadeKiosk({
           </group>
         )}
 
+        {/* PAID ACCESSORY: Lemonade Pail beside the pitcher */}
+        {hasLemonadePail && (
+          <group position={[0.58, 1.06, -0.25]}>
+            <mesh position={[0, 0.17, 0]} castShadow>
+              <cylinderGeometry args={[0.2, 0.16, 0.32, 14]} />
+              <meshStandardMaterial color="#facc15" roughness={0.45} />
+            </mesh>
+            <mesh position={[0, 0.33, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.2, 0.02, 6, 16]} />
+              <meshStandardMaterial color="#cbd5e1" metalness={0.6} roughness={0.25} />
+            </mesh>
+            <mesh position={[0, 0.25, 0]}>
+              <cylinderGeometry args={[0.17, 0.15, 0.14, 12]} />
+              <meshStandardMaterial
+                color="#ffe600"
+                emissive="#facc15"
+                emissiveIntensity={0.3}
+              />
+            </mesh>
+          </group>
+        )}
+
+        {/* PAID ACCESSORY: Rolling Oak Barrel Cart parked right next to left side of kiosk */}
+        {hasBarrelCart && (
+          <group position={[-3.05, 0, -0.1]}>
+            <mesh position={[0, 0.62, 0]} rotation={[0, 0, Math.PI / 2]} castShadow>
+              <cylinderGeometry args={[0.42, 0.4, 0.88, 14]} />
+              <meshStandardMaterial color="#b45309" roughness={0.78} />
+            </mesh>
+            {[-0.25, 0.25].map((bx) => (
+              <mesh key={bx} position={[bx, 0.62, 0]} rotation={[0, Math.PI / 2, 0]}>
+                <torusGeometry args={[0.42, 0.03, 6, 16]} />
+                <meshStandardMaterial color="#334155" metalness={0.5} roughness={0.4} />
+              </mesh>
+            ))}
+            {[
+              [-0.32, 0.18, 0.34],
+              [0.32, 0.18, 0.34],
+              [-0.32, 0.18, -0.34],
+              [0.32, 0.18, -0.34],
+            ].map(([wx, wy, wz], idx) => (
+              <mesh key={idx} position={[wx, wy, wz]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+                <cylinderGeometry args={[0.18, 0.18, 0.08, 12]} />
+                <meshStandardMaterial color="#1e293b" roughness={0.85} />
+              </mesh>
+            ))}
+          </group>
+        )}
+
+        {/* PAID ACCESSORY: Overhead Gravity Pipe carrying lemonade from juicer to cups */}
+        {hasGravityPipe && (
+          <group position={[0.62, 1.82, 0]}>
+            <mesh rotation={[0, 0, Math.PI / 2]} castShadow>
+              <cylinderGeometry args={[0.06, 0.06, 1.32, 12]} />
+              <meshStandardMaterial color="#bae6fd" transparent opacity={0.52} roughness={0.12} />
+            </mesh>
+            <mesh ref={gravityFlowRef} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.036, 0.036, 1.28, 10]} />
+              <meshStandardMaterial
+                color="#ffe600"
+                emissive="#facc15"
+                emissiveIntensity={0.45}
+              />
+            </mesh>
+            {/* Spigot drop pipe down over Ready Cups Station */}
+            <mesh position={[0.62, -0.24, 0]}>
+              <cylinderGeometry args={[0.045, 0.045, 0.48, 10]} />
+              <meshStandardMaterial color="#06b6d4" roughness={0.35} />
+            </mesh>
+          </group>
+        )}
+
         {/* Cute 3D Lemon Emblem (no text) mounted on front of counter */}
         <group position={[0, 0.52, 0.64]}>
           <mesh>
@@ -868,34 +1071,24 @@ export function LemonadeKiosk({
           <meshStandardMaterial color="#bae6fd" roughness={0.3} />
         </mesh>
 
-        {/* Rising Bright Neon-Yellow Juice inside pitcher */}
-        {juiceFillRatio > 0.02 && (
-          <mesh
-            position={[
-              0,
-              (hasElectricJuicer ? 0.18 : 0.06) + (0.44 * juiceFillRatio) / 2,
-              0,
-            ]}
-          >
-            <cylinderGeometry
-              args={[
-                0.18 + 0.03 * juiceFillRatio,
-                0.175,
-                0.44 * juiceFillRatio,
-                16,
-              ]}
-            />
-            <meshStandardMaterial
-              color="#ffe600"
-              emissive="#facc15"
-              emissiveIntensity={0.35}
-              roughness={0.2}
-            />
-          </mesh>
-        )}
+        {/* Smoothly animated bright yellow juice inside translucent cylinder (rises on squeeze, drops on pour) */}
+        <mesh
+          ref={pitcherJuiceMeshRef}
+          position={[0, hasElectricJuicer || juicerTier === "twin_press" ? 0.4 : 0.28, 0]}
+          visible={false}
+        >
+          <cylinderGeometry args={[0.195, 0.175, 0.44, 16]} />
+          <meshStandardMaterial
+            color="#ffe600"
+            emissive="#facc15"
+            emissiveIntensity={0.35}
+            roughness={0.2}
+          />
+        </mesh>
 
-        {/* Manual or Electric Reamer Dome on top of pitcher */}
-        {(hasManualJuicer || hasElectricJuicer) && (
+        {/* TIER 1: Hand Juicer / Manual or Electric Reamer Dome */}
+        {(juicerTier === "hand_juicer" ||
+          (juicerTier === "none" && (hasManualJuicer || hasElectricJuicer))) && (
           <mesh
             ref={electricRotorRef}
             position={[0, hasElectricJuicer ? 0.72 : 0.6, 0]}
@@ -907,6 +1100,96 @@ export function LemonadeKiosk({
               roughness={0.3}
             />
           </mesh>
+        )}
+
+        {/* TIER 2: Lever Press (overhead hinged arm pressing down onto lemon + clear cylinder) */}
+        {juicerTier === "lever_press" && (
+          <group position={[0, 0, -0.26]}>
+            <mesh position={[0, 0.44, 0]} castShadow>
+              <cylinderGeometry args={[0.045, 0.055, 0.88, 10]} />
+              <meshStandardMaterial color="#cbd5e1" metalness={0.6} roughness={0.25} />
+            </mesh>
+            <group ref={leverArmRef} position={[0, 0.84, 0]}>
+              <mesh position={[0, 0, 0.28]} castShadow>
+                <boxGeometry args={[0.07, 0.07, 0.62]} />
+                <meshStandardMaterial color="#94a3b8" metalness={0.6} roughness={0.28} />
+              </mesh>
+              <mesh position={[0, 0, 0.6]} castShadow>
+                <sphereGeometry args={[0.065, 10, 10]} />
+                <meshStandardMaterial color="#ef4444" roughness={0.45} />
+              </mesh>
+              <mesh position={[0, -0.18, 0.26]} castShadow>
+                <cylinderGeometry args={[0.14, 0.16, 0.12, 12]} />
+                <meshStandardMaterial color="#f59e0b" roughness={0.35} />
+              </mesh>
+            </group>
+          </group>
+        )}
+
+        {/* TIER 3: Chopping Lever (twin guide rails + multi-point chopping/pressing grid) */}
+        {juicerTier === "chopping_lever" && (
+          <group>
+            <mesh position={[-0.29, 0.44, 0]} castShadow>
+              <cylinderGeometry args={[0.036, 0.04, 0.88, 10]} />
+              <meshStandardMaterial color="#e2e8f0" metalness={0.65} roughness={0.22} />
+            </mesh>
+            <mesh position={[0.29, 0.44, 0]} castShadow>
+              <cylinderGeometry args={[0.036, 0.04, 0.88, 10]} />
+              <meshStandardMaterial color="#e2e8f0" metalness={0.65} roughness={0.22} />
+            </mesh>
+            <group ref={chopPressHeadRef} position={[0, 0.68, 0]}>
+              <mesh castShadow>
+                <boxGeometry args={[0.66, 0.08, 0.36]} />
+                <meshStandardMaterial color="#10b981" roughness={0.4} />
+              </mesh>
+              <mesh position={[0, -0.07, -0.08]}>
+                <boxGeometry args={[0.46, 0.05, 0.035]} />
+                <meshStandardMaterial color="#cbd5e1" metalness={0.75} roughness={0.2} />
+              </mesh>
+              <mesh position={[0, -0.07, 0.08]}>
+                <boxGeometry args={[0.46, 0.05, 0.035]} />
+                <meshStandardMaterial color="#cbd5e1" metalness={0.75} roughness={0.2} />
+              </mesh>
+            </group>
+          </group>
+        )}
+
+        {/* TIER 4: Industrial Twin Press (dual high-speed alternating pistons + rush light) */}
+        {juicerTier === "twin_press" && (
+          <group>
+            <mesh position={[0, 0.88, -0.18]} castShadow>
+              <boxGeometry args={[0.76, 0.12, 0.22]} />
+              <meshStandardMaterial color="#2563eb" roughness={0.35} />
+            </mesh>
+            <mesh position={[-0.34, 0.46, -0.18]} castShadow>
+              <cylinderGeometry args={[0.042, 0.045, 0.86, 10]} />
+              <meshStandardMaterial color="#cbd5e1" metalness={0.65} roughness={0.22} />
+            </mesh>
+            <mesh position={[0.34, 0.46, -0.18]} castShadow>
+              <cylinderGeometry args={[0.042, 0.045, 0.86, 10]} />
+              <meshStandardMaterial color="#cbd5e1" metalness={0.65} roughness={0.22} />
+            </mesh>
+            <group ref={twinPistonARef} position={[-0.14, 0.72, 0]}>
+              <mesh castShadow>
+                <cylinderGeometry args={[0.1, 0.11, 0.14, 12]} />
+                <meshStandardMaterial color="#e2e8f0" metalness={0.6} roughness={0.25} />
+              </mesh>
+              <mesh position={[0, 0.1, 0]}>
+                <sphereGeometry args={[0.05, 8, 8]} />
+                <meshStandardMaterial color="#ef4444" emissive="#dc2626" emissiveIntensity={0.4} />
+              </mesh>
+            </group>
+            <group ref={twinPistonBRef} position={[0.14, 0.72, 0]}>
+              <mesh castShadow>
+                <cylinderGeometry args={[0.1, 0.11, 0.14, 12]} />
+                <meshStandardMaterial color="#e2e8f0" metalness={0.6} roughness={0.25} />
+              </mesh>
+              <mesh position={[0, 0.1, 0]}>
+                <sphereGeometry args={[0.05, 8, 8]} />
+                <meshStandardMaterial color="#facc15" emissive="#eab308" emissiveIntensity={0.45} />
+              </mesh>
+            </group>
+          </group>
         )}
       </group>
 
@@ -955,7 +1238,10 @@ export function LemonadeKiosk({
               </mesh>
               {filled && (
                 <>
-                  <mesh position={[0, -0.01, 0]}>
+                  <mesh
+                    ref={i === 0 ? activeCupFillRef : undefined}
+                    position={[0, -0.01, 0]}
+                  >
                     <cylinderGeometry args={[0.084, 0.066, 0.17, 14]} />
                     <meshStandardMaterial
                       color="#ffe600"

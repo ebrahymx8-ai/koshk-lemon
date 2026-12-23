@@ -11,13 +11,21 @@ export type ShopItemId =
   | "medium_basket"
   | "transport_cart"
   | "double_scoop"
-  // Prep equipment
+  // Prep equipment & Paid Juicer Tiers (all start owned: false)
   | "cutting_board"
   | "fast_knives"
+  | "hand_juicer"
+  | "lever_press"
+  | "chopping_lever"
+  | "twin_press"
   | "manual_juicer"
   | "electric_juicer"
   | "ice_mint_blender"
   | "auto_cup_dispenser"
+  // Capacity & Distribution Accessories (all start owned: false)
+  | "lemonade_pail"
+  | "barrel_cart"
+  | "gravity_pipe"
   // Juice add-ons
   | "addon_ice"
   | "addon_mint"
@@ -112,6 +120,8 @@ export type StationId =
 
 export interface PurchasedGearState {
   itemId: ShopItemId;
+  owned: boolean;
+  placedOnTable: boolean;
   location: "table" | "held";
   heldByPlayerId: string | null;
   slotIndex: number;

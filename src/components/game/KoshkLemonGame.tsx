@@ -18,6 +18,7 @@ import {
   getCustomerPatienceBonusSec,
   getCustomerSpawnIntervalMs,
   getJuicePerLemonMl,
+  getJuicerBatchSize,
   getKioskLevelDef,
   getMaxPitcherJuiceMl,
   getPlayerMoveSpeed,
@@ -66,6 +67,7 @@ import type {
 import type { PlayerToolKind } from "@/components/game/world/PlayerCharacterModel";
 import { GameHUD } from "@/components/ui/GameHUD";
 import { ShopModal } from "@/components/ui/ShopModal";
+import { WorkshopModal } from "@/components/ui/WorkshopModal";
 import { RoomModal, type RoomExitNotice } from "@/components/ui/RoomModal";
 import { RoundEndModal } from "@/components/ui/RoundEndModal";
 import { MobileLandscapeGuard } from "@/components/ui/MobileLandscapeGuard";
@@ -192,6 +194,8 @@ export function KoshkLemonGame() {
   const [customers, setCustomers] = useState<CustomerOrderInfo[]>(INITIAL_CUSTOMERS);
   const customerSeqRef = useRef<number>(3);
   const [chopAnimNonce, setChopAnimNonce] = useState<number>(0);
+  const [squeezeAnimNonce, setSqueezeAnimNonce] = useState<number>(0);
+  const [pourAnimNonce, setPourAnimNonce] = useState<number>(0);
   const [servedNonce, setServedNonce] = useState<number>(0);
   const [pickAnimNonce, setPickAnimNonce] = useState<number>(0);
   const [pickBurstNonce, setPickBurstNonce] = useState<number>(0);
@@ -206,6 +210,7 @@ export function KoshkLemonGame() {
   // Aim & UI state
   const [aimHit, setAimHit] = useState<RawAimHit | null>(null);
   const [shopOpen, setShopOpen] = useState<boolean>(false);
+  const [workshopOpen, setWorkshopOpen] = useState<boolean>(false);
   const [roomModalOpen, setRoomModalOpen] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
   const [showMobileControls, setShowMobileControls] = useState<boolean>(false);
@@ -375,6 +380,7 @@ export function KoshkLemonGame() {
       remotePresenceRef.current.clear();
       setRoom(null);
       setShopOpen(false);
+      setWorkshopOpen(false);
       setRoomExitNotice(notice);
       setRoomModalOpen(true);
       if (typeof document !== "undefined" && document.pointerLockElement) {
@@ -818,6 +824,10 @@ export function KoshkLemonGame() {
     () => getJuicePerLemonMl(ownedUpgrades),
     [ownedUpgrades]
   );
+  const juicerBatchSize = useMemo(
+    () => getJuicerBatchSize(ownedUpgrades),
+    [ownedUpgrades]
+  );
   const maxPitcherMl = useMemo(
     () => getMaxPitcherJuiceMl(ownedUpgrades, kioskLevel),
     [ownedUpgrades, kioskLevel]
@@ -871,6 +881,7 @@ export function KoshkLemonGame() {
       setRoundEnded(true);
       setEndModalOpen(true);
       setShopOpen(false);
+      setWorkshopOpen(false);
       setRoomModalOpen(false);
       playGameSound("buy", muted);
     }, 1500);
@@ -919,7 +930,7 @@ export function KoshkLemonGame() {
 
   // Customer patience countdown: pure state transition once arrived (frozen on round end)
   useEffect(() => {
-    if (shopOpen || roomModalOpen || portraitBlocked || roundEnded) return;
+    if (shopOpen || workshopOpen || roomModalOpen || portraitBlocked || roundEnded) return;
     const tickMs = 200;
     const timer = window.setInterval(() => {
       setCustomers((prev) => {
@@ -939,7 +950,7 @@ export function KoshkLemonGame() {
     }, tickMs);
 
     return () => window.clearInterval(timer);
-  }, [shopOpen, roomModalOpen, portraitBlocked, roundEnded]);
+  }, [shopOpen, workshopOpen, roomModalOpen, portraitBlocked, roundEnded]);
 
   // Handle angry customer side effects (annoyed sound, toast, and despawn after storm-off)
   const handledAngryIdsRef = useRef<Set<string>>(new Set());
@@ -1109,7 +1120,7 @@ export function KoshkLemonGame() {
     roundEnded,
   ]);
 
-  // Global keyboard shortcuts (B = Shop, M = Room, V = Mic Mute/Unmute)
+  // Global keyboard shortcuts (B = Shop, U = 3D Workshop, M = Room, V = Mic Mute/Unmute)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
@@ -1117,9 +1128,15 @@ export function KoshkLemonGame() {
       }
       if (e.code === "KeyB" && !e.repeat) {
         setRoomModalOpen(false);
+        setWorkshopOpen(false);
         setShopOpen((prev) => !prev);
+      } else if (e.code === "KeyU" && !e.repeat) {
+        setRoomModalOpen(false);
+        setShopOpen(false);
+        setWorkshopOpen((prev) => !prev);
       } else if (e.code === "KeyM" && !e.repeat) {
         setShopOpen(false);
+        setWorkshopOpen(false);
         setRoomModalOpen((prev) => !prev);
       } else if (e.code === "KeyV" && !e.repeat) {
         setMicMuted((prev) => !prev);
@@ -1131,7 +1148,7 @@ export function KoshkLemonGame() {
 
   // Drop currently held item in front of the player, or return held purchased gear to the Gear Table (Q / G)
   const handleTriggerDrop = useCallback(() => {
-    if (shopOpen || roomModalOpen || endModalOpen || roundEnded) return;
+    if (shopOpen || workshopOpen || roomModalOpen || endModalOpen || roundEnded) return;
     if (heldItem.type === "none" || heldItem.count <= 0) {
       if (equippedGearId) {
         const entry = purchasedGear[equippedGearId];
@@ -1141,6 +1158,8 @@ export function KoshkLemonGame() {
           ...purchasedGear,
           [equippedGearId]: {
             ...entry,
+            owned: true,
+            placedOnTable: true,
             location: "table",
             heldByPlayerId: null,
           },
@@ -1172,6 +1191,7 @@ export function KoshkLemonGame() {
     pushToast(`⬇️ تم ترك ${getDroppedItemLabel(newItem)} على الأرض`, "info");
   }, [
     shopOpen,
+    workshopOpen,
     roomModalOpen,
     endModalOpen,
     roundEnded,
@@ -1422,7 +1442,14 @@ export function KoshkLemonGame() {
 
   // Core Loop Interaction Handler (triggered by E, Left-Click while locked, or Mobile Interact button)
   const handleTriggerInteract = useCallback(() => {
-    if (shopOpen || roomModalOpen || endModalOpen || roundEnded || !interactTarget) {
+    if (
+      shopOpen ||
+      workshopOpen ||
+      roomModalOpen ||
+      endModalOpen ||
+      roundEnded ||
+      !interactTarget
+    ) {
       return;
     }
 
@@ -1523,9 +1550,11 @@ export function KoshkLemonGame() {
 
       case "juicer": {
         if (heldItem.type !== "cut_lemon" || heldItem.count <= 0) return;
-        const addedJuice = juicePerLemonMl;
+        // Batch size strictly follows owned juicer tier (1 by default until upgraded via purchase)
+        const batch = Math.min(heldItem.count, juicerBatchSize);
+        const addedJuice = batch * juicePerLemonMl;
         const nextJuice = Math.min(maxPitcherMl, prep.pitcherJuiceMl + addedJuice);
-        const remainingCut = heldItem.count - 1;
+        const remainingCut = heldItem.count - batch;
         setPrep((prev) => ({
           ...prev,
           pitcherJuiceMl: nextJuice,
@@ -1535,8 +1564,14 @@ export function KoshkLemonGame() {
             ? { type: "cut_lemon", count: remainingCut }
             : { type: "none", count: 0 }
         );
+        setSqueezeAnimNonce((n) => n + 1);
         playGameSound("squeeze", muted);
-        pushToast(`🫗 تم العصر (+${addedJuice} مل عصير طازج)`, "lemon");
+        pushToast(
+          batch > 1
+            ? `🫗 كبس ${batch} حبات دفعة واحدة (+${addedJuice} مل عصير)`
+            : `🫗 تم العصر (+${addedJuice} مل عصير طازج)`,
+          "lemon"
+        );
         break;
       }
 
@@ -1547,6 +1582,7 @@ export function KoshkLemonGame() {
           pitcherJuiceMl: Math.max(0, prev.pitcherJuiceMl - CUP_JUICE_COST_ML),
         }));
         setHeldItem({ type: "lemonade_cup", count: 1 });
+        setPourAnimNonce((n) => n + 1);
         playGameSound("pour", muted);
         pushToast("🥤 كوب عصير جاهز! سلّمه للزبون", "lemon");
         break;
@@ -1594,6 +1630,8 @@ export function KoshkLemonGame() {
           ...purchasedGear,
           [gearId]: {
             ...entry,
+            owned: true,
+            placedOnTable: false,
             location: "held",
             heldByPlayerId: myId,
           },
@@ -1615,6 +1653,8 @@ export function KoshkLemonGame() {
           ...purchasedGear,
           [equippedGearId]: {
             ...entry,
+            owned: true,
+            placedOnTable: true,
             location: "table",
             heldByPlayerId: null,
           },
@@ -1628,6 +1668,7 @@ export function KoshkLemonGame() {
     }
   }, [
     shopOpen,
+    workshopOpen,
     roomModalOpen,
     endModalOpen,
     roundEnded,
@@ -1643,6 +1684,7 @@ export function KoshkLemonGame() {
     carryLimit,
     prep,
     chopsRequired,
+    juicerBatchSize,
     juicePerLemonMl,
     maxPitcherMl,
     customers,
@@ -2011,7 +2053,8 @@ export function KoshkLemonGame() {
     pushToast("🍋 بدأت جولة جديدة بـ 100,000 ليمونة!", "gold");
   }, [pushToast, syncIfInRoom]);
 
-  const uiModalOpen = shopOpen || roomModalOpen || endModalOpen || portraitBlocked;
+  const uiModalOpen =
+    shopOpen || workshopOpen || roomModalOpen || endModalOpen || portraitBlocked;
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-sky-400">
@@ -2042,6 +2085,8 @@ export function KoshkLemonGame() {
         aimHit={aimHit}
         uiModalOpen={uiModalOpen}
         chopAnimNonce={chopAnimNonce}
+        squeezeAnimNonce={squeezeAnimNonce}
+        pourAnimNonce={pourAnimNonce}
         servedNonce={servedNonce}
         mobileInputRef={mobileInputRef}
         dropPosRef={dropPosRef}
@@ -2093,10 +2138,17 @@ export function KoshkLemonGame() {
         }}
         onOpenShop={() => {
           setRoomModalOpen(false);
+          setWorkshopOpen(false);
           setShopOpen(true);
+        }}
+        onOpenWorkshop={() => {
+          setRoomModalOpen(false);
+          setShopOpen(false);
+          setWorkshopOpen(true);
         }}
         onOpenRoom={() => {
           setShopOpen(false);
+          setWorkshopOpen(false);
           setRoomModalOpen(true);
         }}
         onOpenRoundEnd={() => setEndModalOpen(true)}
@@ -2123,7 +2175,21 @@ export function KoshkLemonGame() {
         onUpgradeBranch={handleUpgradeBranch}
         onHireBranchWorker={handleHireBranchWorker}
         onResetSave={handleResetSave}
+        onOpenWorkshop={() => {
+          setShopOpen(false);
+          setWorkshopOpen(true);
+        }}
         onClose={() => setShopOpen(false)}
+      />
+
+      <WorkshopModal
+        open={workshopOpen}
+        balance={balance}
+        ownedUpgrades={ownedUpgrades}
+        purchasedGear={purchasedGear}
+        kioskLevel={kioskLevel}
+        onBuyItem={handleBuyItem}
+        onClose={() => setWorkshopOpen(false)}
       />
 
       <RoomModal
