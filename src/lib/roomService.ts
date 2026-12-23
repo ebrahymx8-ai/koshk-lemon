@@ -16,6 +16,7 @@ import {
 } from "@/lib/shopCatalog";
 import type {
   BranchesMap,
+  HeldItem,
   LocalSaveSnapshot,
   RoomPlayer,
   RoomState,
@@ -38,6 +39,9 @@ export interface PlayerPresencePayload {
   rotationY: number;
   moving: boolean;
   micMuted: boolean;
+  heldItem?: HeldItem;
+  tool?: "none" | "scoop" | "basket";
+  pickNonce?: number;
   updatedAt: number;
   receivedAt?: number;
 }
@@ -478,7 +482,10 @@ export async function updatePlayerPresence(
   velocity: [number, number],
   rotationY: number,
   moving: boolean,
-  micMuted: boolean
+  micMuted: boolean,
+  heldItem: HeldItem,
+  tool: "none" | "scoop" | "basket",
+  pickNonce: number
 ): Promise<void> {
   const payload: PlayerPresencePayload = {
     playerId,
@@ -494,6 +501,9 @@ export async function updatePlayerPresence(
     rotationY: Math.round(rotationY * 100) / 100,
     moving,
     micMuted,
+    heldItem: { type: heldItem.type, count: heldItem.count },
+    tool,
+    pickNonce,
     updatedAt: Date.now(),
   };
 
@@ -539,6 +549,9 @@ export function subscribeRoomPresence(
       ...raw,
       velocity,
       moving: Boolean(raw.moving),
+      heldItem: raw.heldItem ?? { type: "none", count: 0 },
+      tool: raw.tool ?? "none",
+      pickNonce: typeof raw.pickNonce === "number" ? raw.pickNonce : 0,
       // Stamp local monotonic receipt time for skew-free dead reckoning
       receivedAt: typeof performance !== "undefined" ? performance.now() : Date.now(),
     });

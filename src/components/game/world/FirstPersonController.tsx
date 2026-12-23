@@ -12,6 +12,7 @@ import {
   WORLD_BOUNDS,
   WORLD_OBSTACLES,
 } from "@/lib/worldLayout";
+import type { PlayerToolKind } from "@/components/game/world/PlayerCharacterModel";
 import type {
   CustomerOrderInfo,
   DroppedItem,
@@ -38,6 +39,8 @@ interface FirstPersonControllerProps {
   customers: CustomerOrderInfo[];
   droppedItems: DroppedItem[];
   heldItem: HeldItem;
+  activeTool: PlayerToolKind;
+  pickAnimNonce: number;
   moveSpeed: number;
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   dropPosRef: React.MutableRefObject<[number, number, number]>;
@@ -140,6 +143,8 @@ export function FirstPersonController({
   customers,
   droppedItems,
   heldItem,
+  activeTool,
+  pickAnimNonce,
   moveSpeed,
   mobileInputRef,
   dropPosRef,
@@ -156,6 +161,15 @@ export function FirstPersonController({
   const lastHitKeyRef = useRef<string>("");
   const walkBobRef = useRef<number>(0);
   const isLockedRef = useRef<boolean>(false);
+  const lastPickNonceRef = useRef<number>(pickAnimNonce);
+  const pickTimerRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (pickAnimNonce !== lastPickNonceRef.current) {
+      lastPickNonceRef.current = pickAnimNonce;
+      pickTimerRef.current = 0.32;
+    }
+  }, [pickAnimNonce]);
 
   // Scratch vectors & velocity state to avoid any per-frame allocations
   const forwardVec = useRef(new THREE.Vector3());
@@ -312,15 +326,25 @@ export function FirstPersonController({
       );
     }
 
-    // Position the first-person held item in bottom-right of camera view
+    // Position first-person right hand & handSocket with idle breath, walk bob & pick reach
+    if (pickTimerRef.current > 0) {
+      pickTimerRef.current = Math.max(0, pickTimerRef.current - dt);
+    }
     if (heldGroupRef.current) {
-      const bobX = isMoving ? Math.cos(walkBobRef.current * 0.5) * 0.025 : 0;
-      const bobY = isMoving ? Math.abs(Math.sin(walkBobRef.current * 0.5)) * 0.025 : 0;
+      const t = state.clock.getElapsedTime();
+      const breathY = Math.sin(t * 2.4) * 0.009;
+      const bobX = isMoving ? Math.cos(walkBobRef.current * 0.5) * 0.024 : 0;
+      const bobY = isMoving ? Math.abs(Math.sin(walkBobRef.current * 0.5)) * 0.024 : 0;
+      const pickReach =
+        pickTimerRef.current > 0
+          ? Math.sin((pickTimerRef.current / 0.32) * Math.PI)
+          : 0;
+
       heldGroupRef.current.position.copy(cam.position);
       heldGroupRef.current.quaternion.copy(cam.quaternion);
       heldGroupRef.current.translateX(0.36 + bobX);
-      heldGroupRef.current.translateY(-0.28 - bobY);
-      heldGroupRef.current.translateZ(-0.62);
+      heldGroupRef.current.translateY(-0.3 - bobY + breathY - pickReach * 0.06);
+      heldGroupRef.current.translateZ(-0.6 - pickReach * 0.22);
     }
 
     // Publish live 3D player position, velocity & yaw locally (never overwritten by Firestore!)
@@ -455,26 +479,76 @@ export function FirstPersonController({
         }}
       />
 
-      {/* First-Person Held Item attached smoothly to camera */}
-      <group ref={heldGroupRef} visible={heldItem.type !== "none"}>
-        {heldItem.type === "whole_lemon" && (
-          <group rotation={[0.2, 0.5, 0]}>
-            <mesh scale={[1.25, 0.9, 0.9]}>
-              <sphereGeometry args={[0.11, 14, 12]} />
-              <meshStandardMaterial
-                color="#ffe600"
-                emissive="#facc15"
-                emissiveIntensity={0.2}
-                roughness={0.3}
-              />
-            </mesh>
-            <mesh position={[0.09, 0.08, 0]} rotation={[0, 0, -0.5]}>
-              <sphereGeometry args={[0.042, 8, 8]} />
-              <meshStandardMaterial color="#22c55e" roughness={0.4} />
-            </mesh>
-          </group>
-        )}
+      {/* First-Person Animated Hand & Held Item Socket */}
+      <group
+        ref={heldGroupRef}
+        visible={heldItem.type !== "none" || activeTool === "scoop"}
+      >
+        {/* Cartoon Right Forearm & Hand gripping the handSocket */}
+        <group position={[0.04, -0.14, 0.14]} rotation={[0.45, -0.2, 0.12]}>
+          <mesh position={[0, -0.11, 0.08]} rotation={[0.55, 0, 0]}>
+            <capsuleGeometry args={[0.048, 0.2, 6, 8]} />
+            <meshStandardMaterial color="#ef4444" roughness={0.6} />
+          </mesh>
+          <mesh position={[0, 0.01, -0.02]}>
+            <sphereGeometry args={[0.064, 10, 10]} />
+            <meshStandardMaterial color="#fed7aa" roughness={0.6} />
+          </mesh>
+          <mesh position={[-0.045, 0.025, -0.04]}>
+            <sphereGeometry args={[0.028, 8, 8]} />
+            <meshStandardMaterial color="#fed7aa" roughness={0.6} />
+          </mesh>
+        </group>
 
+        {/* Hand Socket: Single/Few Whole Lemons */}
+        {heldItem.type === "whole_lemon" &&
+          heldItem.count < 4 &&
+          activeTool !== "basket" && (
+            <group rotation={[0.2, 0.5, 0]}>
+              <mesh scale={[1.25, 0.9, 0.9]}>
+                <sphereGeometry args={[0.11, 14, 12]} />
+                <meshStandardMaterial
+                  color="#ffe600"
+                  emissive="#facc15"
+                  emissiveIntensity={0.2}
+                  roughness={0.3}
+                />
+              </mesh>
+              <mesh position={[0.09, 0.08, 0]} rotation={[0, 0, -0.5]}>
+                <sphereGeometry args={[0.042, 8, 8]} />
+                <meshStandardMaterial color="#22c55e" roughness={0.4} />
+              </mesh>
+            </group>
+          )}
+
+        {/* Hand Socket: Full Lemon Basket (when holding >= 4 lemons or basket upgrade) */}
+        {heldItem.type === "whole_lemon" &&
+          (heldItem.count >= 4 || activeTool === "basket") && (
+            <group position={[-0.06, -0.02, -0.04]} rotation={[0.15, -0.25, 0]}>
+              <mesh>
+                <cylinderGeometry args={[0.17, 0.13, 0.17, 12]} />
+                <meshStandardMaterial color="#b45309" roughness={0.8} />
+              </mesh>
+              <mesh position={[0, 0.085, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                <torusGeometry args={[0.17, 0.018, 6, 16]} />
+                <meshStandardMaterial color="#d97706" roughness={0.75} />
+              </mesh>
+              <mesh position={[-0.055, 0.09, 0.03]} scale={[1.15, 0.85, 0.85]}>
+                <sphereGeometry args={[0.068, 10, 8]} />
+                <meshStandardMaterial color="#ffe600" roughness={0.32} />
+              </mesh>
+              <mesh position={[0.055, 0.09, 0.02]} scale={[1.15, 0.85, 0.85]}>
+                <sphereGeometry args={[0.068, 10, 8]} />
+                <meshStandardMaterial color="#ffe600" roughness={0.32} />
+              </mesh>
+              <mesh position={[0, 0.13, -0.03]} scale={[1.15, 0.85, 0.85]}>
+                <sphereGeometry args={[0.068, 10, 8]} />
+                <meshStandardMaterial color="#ffe600" roughness={0.32} />
+              </mesh>
+            </group>
+          )}
+
+        {/* Hand Socket: Cut Lemon Halves */}
         {heldItem.type === "cut_lemon" && (
           <group rotation={[0.45, 0.3, 0.15]}>
             <mesh position={[-0.06, 0, 0]}>
@@ -488,6 +562,7 @@ export function FirstPersonController({
           </group>
         )}
 
+        {/* Hand Socket: Lemonade Cup with Red Straw */}
         {heldItem.type === "lemonade_cup" && (
           <group rotation={[0.08, 0, -0.06]}>
             <mesh>
@@ -510,6 +585,20 @@ export function FirstPersonController({
             <mesh position={[0.025, 0.13, 0]} rotation={[0, 0, -0.2]}>
               <cylinderGeometry args={[0.012, 0.012, 0.16, 8]} />
               <meshStandardMaterial color="#ff2a3a" />
+            </mesh>
+          </group>
+        )}
+
+        {/* Hand Socket: Gathering Scoop Tool (when hand empty and scoop unlocked) */}
+        {heldItem.type === "none" && activeTool === "scoop" && (
+          <group position={[-0.02, -0.02, -0.06]} rotation={[0.65, 0.2, -0.15]}>
+            <mesh>
+              <cylinderGeometry args={[0.018, 0.022, 0.28, 8]} />
+              <meshStandardMaterial color="#d97706" roughness={0.6} />
+            </mesh>
+            <mesh position={[0, 0.16, 0.02]} rotation={[Math.PI * 0.4, 0, 0]}>
+              <sphereGeometry args={[0.08, 10, 8, 0, Math.PI * 2, Math.PI * 0.45, Math.PI * 0.55]} />
+              <meshStandardMaterial color="#e2e8f0" metalness={0.55} roughness={0.25} />
             </mesh>
           </group>
         )}

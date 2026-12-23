@@ -4,6 +4,10 @@ import { useEffect, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { WORLD_BOUNDS } from "@/lib/worldLayout";
+import {
+  PlayerCharacterModel,
+  type CharacterAnimationInput,
+} from "@/components/game/world/PlayerCharacterModel";
 import type { PlayerPresencePayload } from "@/lib/roomService";
 import type { NearbyVoicePeer, RoomPlayer } from "@/types/game";
 
@@ -25,13 +29,16 @@ function RemotePlayerAvatar({
   remotePresenceRef: React.MutableRefObject<Map<string, PlayerPresencePayload>>;
 }) {
   const groupRef = useRef<THREE.Group>(null);
-  const bodyRef = useRef<THREE.Group>(null);
-  const leftLegRef = useRef<THREE.Mesh>(null);
-  const rightLegRef = useRef<THREE.Mesh>(null);
   const voiceRingRef = useRef<THREE.Mesh>(null);
   const targetPos = useRef(new THREE.Vector3(1.6, 0, -1.5));
   const initializedRef = useRef<boolean>(false);
-  const walkPhaseRef = useRef<number>(0);
+  const animStateRef = useRef<CharacterAnimationInput>({
+    speed: 0,
+    heldType: "none",
+    heldCount: 0,
+    tool: "none",
+    pickNonce: 0,
+  });
 
   const audible = Boolean(peerVoice?.audible && !peerVoice?.micMuted);
 
@@ -48,7 +55,7 @@ function RemotePlayerAvatar({
     initializedRef.current = true;
   }, [player.id, player.position, player.rotationY, remotePresenceRef]);
 
-  // Smooth interpolation + 200ms capped velocity dead reckoning (zero setState, pure refs)
+  // Smooth interpolation + 200ms velocity dead reckoning + synced heldItem/pick animations (zero setState)
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
     const group = groupRef.current;
@@ -80,7 +87,6 @@ function RemotePlayerAvatar({
         (predX - prevX) * (predX - prevX) + (predZ - prevZ) * (predZ - prevZ);
 
       if (distToTargetSq > 64) {
-        // Snap if remote player spawned far away (> 8 units)
         group.position.copy(targetPos.current);
       } else {
         const posAlpha = 1 - Math.exp(-14 * dt);
@@ -90,40 +96,19 @@ function RemotePlayerAvatar({
       const rotAlpha = 1 - Math.exp(-16 * dt);
       group.rotation.y = lerpAngle(group.rotation.y, live.rotationY, rotAlpha);
 
-      // Animate legs & subtle bob purely from actual interpolated displacement
       const movedDist = Math.hypot(
         group.position.x - prevX,
         group.position.z - prevZ
       );
       const visualSpeed = dt > 0.0001 ? movedDist / dt : 0;
-      if (visualSpeed > 0.25) {
-        walkPhaseRef.current += dt * Math.min(16, visualSpeed * 1.9);
-      }
-      const swing = visualSpeed > 0.25 ? Math.sin(walkPhaseRef.current) * 0.52 : 0;
-      const bob =
-        visualSpeed > 0.25 ? Math.abs(Math.sin(walkPhaseRef.current)) * 0.05 : 0;
 
-      if (leftLegRef.current) {
-        leftLegRef.current.rotation.x = THREE.MathUtils.lerp(
-          leftLegRef.current.rotation.x,
-          swing,
-          Math.min(1, dt * 15)
-        );
-      }
-      if (rightLegRef.current) {
-        rightLegRef.current.rotation.x = THREE.MathUtils.lerp(
-          rightLegRef.current.rotation.x,
-          -swing,
-          Math.min(1, dt * 15)
-        );
-      }
-      if (bodyRef.current) {
-        bodyRef.current.position.y = THREE.MathUtils.lerp(
-          bodyRef.current.position.y,
-          bob,
-          Math.min(1, dt * 15)
-        );
-      }
+      // Feed live speed, held item, tool & pickNonce straight into the procedural character model ref
+      const anim = animStateRef.current;
+      anim.speed = visualSpeed;
+      anim.heldType = live.heldItem?.type ?? "none";
+      anim.heldCount = live.heldItem?.count ?? 0;
+      anim.tool = live.tool ?? "none";
+      anim.pickNonce = live.pickNonce ?? 0;
     }
 
     if (voiceRingRef.current) {
@@ -135,32 +120,10 @@ function RemotePlayerAvatar({
 
   return (
     <group ref={groupRef}>
-      <group ref={bodyRef}>
-        {/* Legs */}
-        <mesh ref={leftLegRef} position={[-0.14, 0.38, 0]} castShadow>
-          <capsuleGeometry args={[0.1, 0.44, 6, 8]} />
-          <meshStandardMaterial color="#1e293b" roughness={0.75} />
-        </mesh>
-        <mesh ref={rightLegRef} position={[0.14, 0.38, 0]} castShadow>
-          <capsuleGeometry args={[0.1, 0.44, 6, 8]} />
-          <meshStandardMaterial color="#1e293b" roughness={0.75} />
-        </mesh>
-        {/* Colored Shirt */}
-        <mesh position={[0, 1.0, 0]} castShadow>
-          <boxGeometry args={[0.52, 0.68, 0.32]} />
-          <meshStandardMaterial color={player.color} roughness={0.55} />
-        </mesh>
-        {/* Head */}
-        <mesh position={[0, 1.58, 0]} castShadow>
-          <sphereGeometry args={[0.25, 14, 14]} />
-          <meshStandardMaterial color="#fed7aa" roughness={0.6} />
-        </mesh>
-        {/* Team Cap */}
-        <mesh position={[0, 1.8, 0]} castShadow>
-          <cylinderGeometry args={[0.24, 0.26, 0.16, 12]} />
-          <meshStandardMaterial color={player.color} roughness={0.5} />
-        </mesh>
-      </group>
+      <PlayerCharacterModel
+        shirtColor={player.color}
+        animStateRef={animStateRef}
+      />
 
       {/* Floating Voice Proximity Ring above teammate head when within range */}
       {peerVoice && (

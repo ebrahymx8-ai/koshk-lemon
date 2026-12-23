@@ -49,6 +49,7 @@ import type {
   LocalPlayerPose,
   RawAimHit,
 } from "@/components/game/world/FirstPersonController";
+import type { PlayerToolKind } from "@/components/game/world/PlayerCharacterModel";
 import { GameHUD } from "@/components/ui/GameHUD";
 import { ShopModal } from "@/components/ui/ShopModal";
 import { RoomModal } from "@/components/ui/RoomModal";
@@ -167,6 +168,7 @@ export function KoshkLemonGame() {
   const customerSeqRef = useRef<number>(3);
   const [chopAnimNonce, setChopAnimNonce] = useState<number>(0);
   const [servedNonce, setServedNonce] = useState<number>(0);
+  const [pickAnimNonce, setPickAnimNonce] = useState<number>(0);
   const [pickBurstNonce, setPickBurstNonce] = useState<number>(0);
   const [pickBurstCount, setPickBurstCount] = useState<number>(2);
 
@@ -383,7 +385,38 @@ export function KoshkLemonGame() {
     };
   }, [room?.code, room?.mode, localPlayerId]);
 
-  // Fast throttled presence sender (~70ms when moving, delta >= 0.02, non-blocking with velocity & moving flag)
+  const activeTool: PlayerToolKind = useMemo(() => {
+    if (
+      ownedUpgrades.includes("medium_basket") ||
+      ownedUpgrades.includes("transport_cart")
+    ) {
+      return "basket";
+    }
+    if (ownedUpgrades.includes("scoop") || ownedUpgrades.includes("double_scoop")) {
+      return "scoop";
+    }
+    return "none";
+  }, [ownedUpgrades]);
+
+  const heldSyncRef = useRef<{
+    heldItem: HeldItem;
+    tool: PlayerToolKind;
+    pickNonce: number;
+  }>({
+    heldItem: { type: "none", count: 0 },
+    tool: "none",
+    pickNonce: 0,
+  });
+
+  useEffect(() => {
+    heldSyncRef.current = {
+      heldItem,
+      tool: activeTool,
+      pickNonce: pickAnimNonce,
+    };
+  }, [heldItem, activeTool, pickAnimNonce]);
+
+  // Fast throttled presence sender (~75ms when moving, plus immediate sync on heldItem/pick changes)
   useEffect(() => {
     if (!room?.code || !localPlayerId) return;
     const code = room.code;
@@ -395,6 +428,8 @@ export function KoshkLemonGame() {
     let lastSentRot = Number.NaN;
     let lastSentMoving: boolean | null = null;
     let lastSentMuted: boolean | null = null;
+    let lastSentHeldKey = "";
+    let lastSentPickNonce = -1;
     let lastSentAt = 0;
 
     const sendIfNeeded = (force = false) => {
@@ -403,6 +438,8 @@ export function KoshkLemonGame() {
         return;
       }
       const pose = playerPoseRef.current;
+      const syncMeta = heldSyncRef.current;
+      const heldKey = `${syncMeta.heldItem.type}:${syncMeta.heldItem.count}:${syncMeta.tool}`;
       const now = Date.now();
       const posDelta = Number.isNaN(lastSentX)
         ? Infinity
@@ -412,15 +449,19 @@ export function KoshkLemonGame() {
         : Math.abs(pose.rotationY - lastSentRot);
       const movingChanged = lastSentMoving !== pose.moving;
       const muteChanged = lastSentMuted !== micMuted;
+      const heldChanged = lastSentHeldKey !== heldKey;
+      const pickChanged = lastSentPickNonce !== syncMeta.pickNonce;
       const heartbeatDue = now - lastSentAt >= 2500;
 
-      // Skip sending if movement & rotation deltas are below 0.02 and no state flags changed
+      // Skip sending if movement & rotation deltas are below 0.02 and no item/flag state changed
       if (
         !force &&
         posDelta < 0.02 &&
         rotDelta < 0.03 &&
         !movingChanged &&
         !muteChanged &&
+        !heldChanged &&
+        !pickChanged &&
         !heartbeatDue
       ) {
         return;
@@ -431,6 +472,8 @@ export function KoshkLemonGame() {
       lastSentRot = pose.rotationY;
       lastSentMoving = pose.moving;
       lastSentMuted = micMuted;
+      lastSentHeldKey = heldKey;
+      lastSentPickNonce = syncMeta.pickNonce;
       lastSentAt = now;
       inFlight = true;
       queuedSend = false;
@@ -443,7 +486,10 @@ export function KoshkLemonGame() {
         [pose.velocity[0], pose.velocity[1]],
         pose.rotationY,
         pose.moving,
-        micMuted
+        micMuted,
+        syncMeta.heldItem,
+        syncMeta.tool,
+        syncMeta.pickNonce
       ).finally(() => {
         inFlight = false;
         if (queuedSend) {
@@ -1027,6 +1073,7 @@ export function KoshkLemonGame() {
               : prev.filter((d) => d.id !== target.id)
           );
         }
+        setPickAnimNonce((n) => n + 1);
         playGameSound("pick", muted);
         pushToast(`✋ التقطت ${getDroppedItemLabel(target)}`, "lemon");
         break;
@@ -1040,6 +1087,7 @@ export function KoshkLemonGame() {
 
         const nextPile = Math.max(0, lemonPileCount - canTake);
         setLemonPileCount(nextPile);
+        setPickAnimNonce((n) => n + 1);
         setPickBurstCount(canTake);
         setPickBurstNonce((n) => n + 1);
         setHeldItem({ type: "whole_lemon", count: already + canTake });
@@ -1438,6 +1486,8 @@ export function KoshkLemonGame() {
         customers={customers}
         droppedItems={droppedItems}
         heldItem={heldItem}
+        activeTool={activeTool}
+        pickAnimNonce={pickAnimNonce}
         moveSpeed={moveSpeed}
         aimHit={aimHit}
         uiModalOpen={uiModalOpen}

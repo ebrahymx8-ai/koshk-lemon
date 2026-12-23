@@ -7,6 +7,7 @@ import { TrafficAndCustomers } from "@/components/game/world/TrafficAndCustomers
 import { DroppedItems } from "@/components/game/world/DroppedItems";
 import { BranchKiosks } from "@/components/game/world/BranchKiosks";
 import { RemotePlayers } from "@/components/game/world/RemotePlayers";
+import type { PlayerToolKind } from "@/components/game/world/PlayerCharacterModel";
 import type { PlayerPresencePayload } from "@/lib/roomService";
 import {
   FirstPersonController,
@@ -37,6 +38,8 @@ interface GameSceneProps {
   customers: CustomerOrderInfo[];
   droppedItems: DroppedItem[];
   heldItem: HeldItem;
+  activeTool: PlayerToolKind;
+  pickAnimNonce: number;
   moveSpeed: number;
   aimHit: RawAimHit | null;
   uiModalOpen: boolean;
@@ -68,6 +71,8 @@ export function GameScene({
   customers,
   droppedItems,
   heldItem,
+  activeTool,
+  pickAnimNonce,
   moveSpeed,
   aimHit,
   uiModalOpen,
@@ -160,12 +165,14 @@ export function GameScene({
           remotePresenceRef={remotePresenceRef}
         />
 
-        {/* First-Person Movement, Look, Crosshair Aiming, Held Item & Drop (Q/G) */}
+        {/* First-Person Movement, Look, Crosshair Aiming, Animated Hand Socket & Drop (Q/G) */}
         <FirstPersonController
           uiModalOpen={uiModalOpen}
           customers={customers}
           droppedItems={droppedItems}
           heldItem={heldItem}
+          activeTool={activeTool}
+          pickAnimNonce={pickAnimNonce}
           moveSpeed={moveSpeed}
           mobileInputRef={mobileInputRef}
           dropPosRef={dropPosRef}
