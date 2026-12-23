@@ -9,7 +9,7 @@ import {
   SHOP_CATEGORY_LABELS,
   SHOP_ITEMS,
   getBranchDef,
-  getBranchIncomePerTick,
+  getBranchPerSaleBonus,
   getBranchUpgradeCost,
 } from "@/lib/shopCatalog";
 import type {
@@ -313,13 +313,13 @@ export function ShopModal({
             <div className="space-y-3">
               <div className="rounded-2xl border-2 border-sky-300 bg-sky-50 p-3.5 text-xs font-extrabold text-sky-950 sm:text-sm">
                 🗺️ اختر الحي النشط لتغيير التسعير وسرعة الطوابير فوراً (ومتزامن مع
-                الغرفة)، أو افتح وطوّر فروع الأحياء لدخل تلقائي مستمر!
+                الغرفة)، أو افتح وطوّر فروع الأحياء لرفع مكافأة كل كوب يُباع فعلياً!
               </div>
 
               {BRANCH_DEFINITIONS.map((def) => {
                 const bState = branches[def.id];
                 const isSelectedBranch = activeBranchId === def.id;
-                const income = getBranchIncomePerTick(def.id, bState);
+                const saleBonus = getBranchPerSaleBonus(def.id, bState);
                 const missingOpen = Math.max(0, def.openCost - balance);
                 const canOpen = !bState.unlocked && balance >= def.openCost;
                 const upgradeCost = getBranchUpgradeCost(def.id, bState.level);
@@ -365,8 +365,8 @@ export function ShopModal({
                             </span>
                             {bState.unlocked && (
                               <span className="rounded-full bg-emerald-500 px-2.5 py-0.5 text-[11px] font-black text-white">
-                                مستوى {bState.level}/{MAX_BRANCH_LEVEL} • +{income}{" "}
-                                ريال / 6ث
+                                مستوى {bState.level}/{MAX_BRANCH_LEVEL}
+                                {saleBonus > 0 ? ` • +${saleBonus} ريال/كوب` : ""}
                               </span>
                             )}
                           </div>
@@ -443,7 +443,7 @@ export function ShopModal({
 
                         {bState.hasWorker ? (
                           <span className="rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-black text-white">
-                            🧑‍🍳 عامل الفرع نشط (×1.85 دخل)
+                            🧑‍🍳 عامل الفرع نشط (+3 ريال/كوب)
                           </span>
                         ) : (
                           <button

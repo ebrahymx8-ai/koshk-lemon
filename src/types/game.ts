@@ -185,6 +185,7 @@ export interface RoomState {
   closed?: boolean;
   closedReason?: string;
   kickedPlayerIds?: string[];
+  processedTxIds?: string[];
   activeBranchId: BranchId;
   sharedBalance: number;
   cupsServed: number;

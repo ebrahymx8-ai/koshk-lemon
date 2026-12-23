@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
-  BRANCH_DEFINITIONS,
   CUP_JUICE_COST_ML,
   DEFAULT_ACTIVE_BRANCH_ID,
   INITIAL_LEMON_PILE,
@@ -11,7 +10,6 @@ import {
   MAX_KIOSK_LEVEL,
   createInitialBranches,
   getBranchDef,
-  getBranchIncomePerTick,
   getBranchMaxQueueSize,
   getBranchUpgradeCost,
   getCarryLimit,
@@ -28,6 +26,7 @@ import {
 import {
   HEARTBEAT_INTERVAL_MS,
   HOST_LEFT_CLOSED_REASON,
+  applyRoomEconomyTransaction,
   clampIconScale,
   clearLocalSave,
   createLocalPlayerId,
@@ -47,6 +46,7 @@ import {
   updatePlayerPresence,
   writeLocalSave,
   writeTouchScaleSettings,
+  type EconomyTransactionInput,
   type PlayerPresencePayload,
 } from "@/lib/roomService";
 import {
@@ -223,6 +223,12 @@ export function KoshkLemonGame() {
   const [roomExitNotice, setRoomExitNotice] = useState<RoomExitNotice | null>(null);
   const roomRef = useRef<RoomState | null>(null);
   const voluntaryLeaveRef = useRef<boolean>(false);
+  // Idempotency guards: prevent duplicate credits on double-clicks, retries, or Firestore snapshots
+  const localProcessedTxRef = useRef<Set<string>>(new Set());
+  const servedCustomerIdsRef = useRef<Set<string>>(new Set());
+  const prepRef = useRef<PrepStationState>(prep);
+  const customersRef = useRef<CustomerOrderInfo[]>(customers);
+  const lemonPileRef = useRef<number>(lemonPileCount);
 
   const [micMuted, setMicMuted] = useState<boolean>(false);
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
@@ -322,6 +328,18 @@ export function KoshkLemonGame() {
   useEffect(() => {
     roomRef.current = room;
   }, [room]);
+
+  useEffect(() => {
+    prepRef.current = prep;
+  }, [prep]);
+
+  useEffect(() => {
+    customersRef.current = customers;
+  }, [customers]);
+
+  useEffect(() => {
+    lemonPileRef.current = lemonPileCount;
+  }, [lemonPileCount]);
 
   const pushToast = useCallback(
     (text: string, tone: FloatingToast["tone"] = "info") => {
@@ -734,6 +752,40 @@ export function KoshkLemonGame() {
     []
   );
 
+  // Authoritative, idempotent economy mutation for completed sales & shop purchases ONLY
+  const commitEconomyTransaction = useCallback(
+    (txInput: EconomyTransactionInput): boolean => {
+      if (!txInput.transactionId) return false;
+      if (localProcessedTxRef.current.has(txInput.transactionId)) {
+        return false;
+      }
+      localProcessedTxRef.current.add(txInput.transactionId);
+      if (localProcessedTxRef.current.size > 120) {
+        const oldest = localProcessedTxRef.current.values().next().value;
+        if (oldest) localProcessedTxRef.current.delete(oldest);
+      }
+
+      const currentRoom = roomRef.current;
+      if (currentRoom && !currentRoom.closed) {
+        // Apply optimistic local state once; Firestore transaction + onSnapshot remain authoritative
+        setBalance((prev) => Math.max(0, Math.round(prev + txInput.balanceDelta)));
+        if (txInput.cupsServedDelta) {
+          setCupsServed((prev) => Math.max(0, prev + (txInput.cupsServedDelta ?? 0)));
+        }
+        void applyRoomEconomyTransaction(currentRoom, txInput);
+        return true;
+      }
+
+      // Solo mode: apply exact delta once
+      setBalance((prev) => Math.max(0, Math.round(prev + txInput.balanceDelta)));
+      if (txInput.cupsServedDelta) {
+        setCupsServed((prev) => Math.max(0, prev + (txInput.cupsServedDelta ?? 0)));
+      }
+      return true;
+    },
+    []
+  );
+
   // Derived stats from upgrades + kiosk level + active Makkah district branch
   const carryLimit = useMemo(
     () => getCarryLimit(ownedUpgrades, kioskLevel),
@@ -753,8 +805,8 @@ export function KoshkLemonGame() {
     [ownedUpgrades, kioskLevel]
   );
   const cupSellPrice = useMemo(
-    () => getCupSellPrice(ownedUpgrades, kioskLevel, activeBranchId),
-    [ownedUpgrades, kioskLevel, activeBranchId]
+    () => getCupSellPrice(ownedUpgrades, kioskLevel, activeBranchId, branches),
+    [ownedUpgrades, kioskLevel, activeBranchId, branches]
   );
   const patienceBonusSec = useMemo(
     () => getCustomerPatienceBonusSec(ownedUpgrades, kioskLevel),
@@ -888,9 +940,10 @@ export function KoshkLemonGame() {
     }
   }, [customers, muted, pushToast, roundEnded]);
 
-  // Staff automation (gatherer harvests from mountain, prep worker, cashier, manager)
+  // Staff automation (solo or Host ONLY; cashier ONLY sells to real arrived customers using real pitcher juice!)
+  const isHostOrSolo = !room || room.hostId === localPlayerId;
   useEffect(() => {
-    if (roundEnded || lemonPileCount <= 0) return;
+    if (roundEnded || !isHostOrSolo) return;
     const hasGatherer = ownedUpgrades.includes("worker_gatherer");
     const hasPrep = ownedUpgrades.includes("worker_prep");
     const hasCashier = ownedUpgrades.includes("worker_cashier");
@@ -898,73 +951,78 @@ export function KoshkLemonGame() {
     if (!hasGatherer && !hasPrep && !hasCashier) return;
 
     const timer = window.setInterval(() => {
-      if (hasGatherer) {
-        const harvest = hasManager ? 3 : 2;
-        setLemonPileCount((prev) => {
-          const next = Math.max(0, prev - harvest);
-          syncIfInRoom({ lemonPileCount: next });
-          return next;
-        });
-        setPickBurstCount(harvest);
-        setPickBurstNonce((n) => n + 1);
+      const currentPile = lemonPileRef.current;
+
+      // 1. Gatherer & Prep worker only harvest/squeeze real lemons from the mountain
+      if ((hasGatherer || hasPrep) && currentPile > 0) {
+        const lemonsUsed = hasGatherer ? (hasManager ? 3 : 2) : 1;
+        const actualUsed = Math.min(currentPile, lemonsUsed);
+        if (actualUsed > 0) {
+          const nextPile = Math.max(0, currentPile - actualUsed);
+          lemonPileRef.current = nextPile;
+          setLemonPileCount(nextPile);
+          syncIfInRoom({ lemonPileCount: nextPile });
+          if (hasGatherer) {
+            setPickBurstCount(actualUsed);
+            setPickBurstNonce((n) => n + 1);
+          }
+          const mlAdded = Math.round(
+            actualUsed * juicePerLemonMl * (hasManager ? 1.25 : 1)
+          );
+          setPrep((prev) => ({
+            ...prev,
+            pitcherJuiceMl: Math.min(maxPitcherMl, prev.pitcherJuiceMl + mlAdded),
+          }));
+        }
       }
-      if (hasPrep || hasGatherer) {
-        const mlBoost = (hasPrep ? 120 : 60) * (hasManager ? 1.5 : 1);
-        setPrep((prev) => ({
-          ...prev,
-          pitcherJuiceMl: Math.min(maxPitcherMl, prev.pitcherJuiceMl + Math.round(mlBoost)),
-        }));
-      }
-      if (hasCashier) {
-        const autoEarn = Math.round(cupSellPrice * (hasManager ? 1.5 : 1));
-        setBalance((prevBal) => {
-          const nextBal = prevBal + autoEarn;
-          setCupsServed((prevCups) => {
-            const nextCups = prevCups + 1;
-            syncIfInRoom({ sharedBalance: nextBal, cupsServed: nextCups });
-            return nextCups;
-          });
-          return nextBal;
-        });
-        pushToast(`💵 الكاشير باع عصير (+${autoEarn} ريال)`, "gold");
-        playGameSound("coin", muted);
+
+      // 2. Cashier ONLY sells to an actual arrived waiting customer when real pitcher juice >= 1 cup!
+      if (hasCashier && prepRef.current.pitcherJuiceMl >= CUP_JUICE_COST_ML) {
+        const waitingCustomer = customersRef.current.find(
+          (c) =>
+            c.status === "waiting" &&
+            c.arrived &&
+            !servedCustomerIdsRef.current.has(c.id)
+        );
+        if (waitingCustomer) {
+          servedCustomerIdsRef.current.add(waitingCustomer.id);
+          const earned = Math.round(cupSellPrice * (hasManager ? 1.25 : 1));
+          const txId = `cashier-sale-${waitingCustomer.id}`;
+
+          setPrep((prev) => ({
+            ...prev,
+            pitcherJuiceMl: Math.max(0, prev.pitcherJuiceMl - CUP_JUICE_COST_ML),
+          }));
+          setCustomers((prev) => prev.filter((c) => c.id !== waitingCustomer.id));
+          setServedNonce((n) => n + 1);
+
+          if (
+            commitEconomyTransaction({
+              transactionId: txId,
+              balanceDelta: earned,
+              cupsServedDelta: 1,
+            })
+          ) {
+            pushToast(`💵 الكاشير سلّم كوباً إلى ${waitingCustomer.name} (+${earned} ريال)`, "gold");
+            playGameSound("coin", muted);
+          }
+        }
       }
     }, 6500);
 
     return () => window.clearInterval(timer);
   }, [
+    isHostOrSolo,
     ownedUpgrades,
+    juicePerLemonMl,
     maxPitcherMl,
     cupSellPrice,
     muted,
     pushToast,
     syncIfInRoom,
+    commitEconomyTransaction,
     roundEnded,
-    lemonPileCount,
   ]);
-
-  // Unlocked branches periodic passive income (paused once round ends)
-  useEffect(() => {
-    if (roundEnded) return;
-    const hasManager = ownedUpgrades.includes("worker_manager");
-    const totalPerTick = BRANCH_DEFINITIONS.reduce(
-      (sum, def) => sum + getBranchIncomePerTick(def.id, branches[def.id]),
-      0
-    );
-    if (totalPerTick <= 0) return;
-
-    const timer = window.setInterval(() => {
-      const earned = Math.round(totalPerTick * (hasManager ? 1.25 : 1));
-      setBalance((prevBal) => {
-        const nextBal = prevBal + earned;
-        syncIfInRoom({ sharedBalance: nextBal });
-        return nextBal;
-      });
-      pushToast(`🗺️ دخل الفروع: +${earned} ريال`, "gold");
-    }, 6000);
-
-    return () => window.clearInterval(timer);
-  }, [branches, ownedUpgrades, pushToast, syncIfInRoom, roundEnded]);
 
   // Global keyboard shortcuts (B = Shop, M = Room, V = Mic Mute/Unmute)
   useEffect(() => {
@@ -1412,15 +1470,23 @@ export function KoshkLemonGame() {
       case "customer": {
         if (heldItem.type !== "lemonade_cup" || !interactTarget.customerId) return;
         const servedId = interactTarget.customerId;
-        const nextBalance = balance + cupSellPrice;
-        const nextCups = cupsServed + 1;
+        if (servedCustomerIdsRef.current.has(servedId)) return;
+        const targetCustomer = customers.find(
+          (c) => c.id === servedId && c.status === "waiting"
+        );
+        if (!targetCustomer) return;
+
+        servedCustomerIdsRef.current.add(servedId);
+        const txId = `sale-${servedId}-${getPlayerId()}`;
 
         setHeldItem({ type: "none", count: 0 });
-        setBalance(nextBalance);
-        setCupsServed(nextCups);
         setServedNonce((n) => n + 1);
         setCustomers((prev) => prev.filter((c) => c.id !== servedId));
-        syncIfInRoom({ sharedBalance: nextBalance, cupsServed: nextCups });
+        commitEconomyTransaction({
+          transactionId: txId,
+          balanceDelta: cupSellPrice,
+          cupsServedDelta: 1,
+        });
 
         playGameSound("coin", muted);
         pushToast(`💰 تم تسليم العصير! +${cupSellPrice} ريال`, "gold");
@@ -1494,10 +1560,10 @@ export function KoshkLemonGame() {
     chopsRequired,
     juicePerLemonMl,
     maxPitcherMl,
-    balance,
+    customers,
     cupSellPrice,
-    cupsServed,
     syncIfInRoom,
+    commitEconomyTransaction,
   ]);
 
   // Shop purchase handler
@@ -1511,14 +1577,13 @@ export function KoshkLemonGame() {
         return;
       }
 
-      const nextBalance = balance - item.price;
       const nextUpgrades: ShopItemId[] = [...ownedUpgrades, itemId];
       const nextGear = normalizePurchasedGear(nextUpgrades, purchasedGear);
-      setBalance(nextBalance);
       setOwnedUpgrades(nextUpgrades);
       setPurchasedGear(nextGear);
-      syncIfInRoom({
-        sharedBalance: nextBalance,
+      commitEconomyTransaction({
+        transactionId: `buy-${itemId}-${Date.now()}`,
+        balanceDelta: -item.price,
         ownedUpgrades: nextUpgrades,
         purchasedGear: nextGear,
       });
@@ -1526,7 +1591,7 @@ export function KoshkLemonGame() {
       playGameSound("buy", muted);
       pushToast(`🎉 تم شراء ${item.name} — ظهر على طاولة الأغراض!`, "gold");
     },
-    [balance, ownedUpgrades, purchasedGear, muted, pushToast, syncIfInRoom]
+    [balance, ownedUpgrades, purchasedGear, muted, pushToast, commitEconomyTransaction]
   );
 
   // Kiosk Level Upgrade (1 -> 5)
@@ -1539,15 +1604,17 @@ export function KoshkLemonGame() {
       return;
     }
 
-    const nextBalance = balance - nextDef.cost;
     const nextLevel = kioskLevel + 1;
-    setBalance(nextBalance);
     setKioskLevel(nextLevel);
-    syncIfInRoom({ sharedBalance: nextBalance, kioskLevel: nextLevel });
+    commitEconomyTransaction({
+      transactionId: `kiosk-lvl-${nextLevel}-${Date.now()}`,
+      balanceDelta: -nextDef.cost,
+      kioskLevel: nextLevel,
+    });
 
     playGameSound("buy", muted);
     pushToast(`⛺ تمت ترقية الكشك إلى المستوى ${nextLevel}!`, "gold");
-  }, [kioskLevel, balance, muted, pushToast, syncIfInRoom]);
+  }, [kioskLevel, balance, muted, pushToast, commitEconomyTransaction]);
 
   // Select active district branch (updates cup pricing & customer queue rate immediately and syncs to Firestore)
   const handleSelectBranch = useCallback(
@@ -1595,19 +1662,21 @@ export function KoshkLemonGame() {
         return;
       }
 
-      const nextBalance = balance - def.openCost;
       const nextBranches: BranchesMap = {
         ...branches,
         [branchId]: { unlocked: true, level: 1, hasWorker: false },
       };
-      setBalance(nextBalance);
       setBranches(nextBranches);
-      syncIfInRoom({ sharedBalance: nextBalance, branches: nextBranches });
+      commitEconomyTransaction({
+        transactionId: `branch-unlock-${branchId}-${Date.now()}`,
+        balanceDelta: -def.openCost,
+        branches: nextBranches,
+      });
 
       playGameSound("buy", muted);
       pushToast(`🗺️ تم فتح ${def.name} في الحي!`, "gold");
     },
-    [branches, balance, muted, pushToast, syncIfInRoom]
+    [branches, balance, muted, pushToast, commitEconomyTransaction]
   );
 
   const handleUpgradeBranch = useCallback(
@@ -1622,19 +1691,21 @@ export function KoshkLemonGame() {
         return;
       }
 
-      const nextBalance = balance - cost;
       const nextBranches: BranchesMap = {
         ...branches,
         [branchId]: { ...curr, level: curr.level + 1 },
       };
-      setBalance(nextBalance);
       setBranches(nextBranches);
-      syncIfInRoom({ sharedBalance: nextBalance, branches: nextBranches });
+      commitEconomyTransaction({
+        transactionId: `branch-lvl-${branchId}-${curr.level + 1}-${Date.now()}`,
+        balanceDelta: -cost,
+        branches: nextBranches,
+      });
 
       playGameSound("buy", muted);
       pushToast(`⬆️ تمت ترقية ${def.name} للمستوى ${curr.level + 1}!`, "gold");
     },
-    [branches, balance, muted, pushToast, syncIfInRoom]
+    [branches, balance, muted, pushToast, commitEconomyTransaction]
   );
 
   const handleHireBranchWorker = useCallback(
@@ -1648,24 +1719,28 @@ export function KoshkLemonGame() {
         return;
       }
 
-      const nextBalance = balance - def.workerCost;
       const nextBranches: BranchesMap = {
         ...branches,
         [branchId]: { ...curr, hasWorker: true },
       };
-      setBalance(nextBalance);
       setBranches(nextBranches);
-      syncIfInRoom({ sharedBalance: nextBalance, branches: nextBranches });
+      commitEconomyTransaction({
+        transactionId: `branch-worker-${branchId}-${Date.now()}`,
+        balanceDelta: -def.workerCost,
+        branches: nextBranches,
+      });
 
       playGameSound("buy", muted);
       pushToast(`🧑‍🍳 تم تعيين عامل في ${def.name}!`, "gold");
     },
-    [branches, balance, muted, pushToast, syncIfInRoom]
+    [branches, balance, muted, pushToast, commitEconomyTransaction]
   );
 
   // Reset local progress back to fresh 0 SAR start
   const handleResetSave = useCallback(() => {
     clearLocalSave();
+    localProcessedTxRef.current.clear();
+    servedCustomerIdsRef.current.clear();
     const freshBranches = createInitialBranches();
     setBalance(0);
     setCupsServed(0);

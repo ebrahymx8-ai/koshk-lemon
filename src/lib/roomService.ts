@@ -307,6 +307,7 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
     closed: Boolean(raw.closed),
     closedReason: raw.closedReason,
     kickedPlayerIds: Array.isArray(raw.kickedPlayerIds) ? raw.kickedPlayerIds : [],
+    processedTxIds: Array.isArray(raw.processedTxIds) ? raw.processedTxIds.slice(-80) : [],
     activeBranchId: normalizeActiveBranchId(raw.activeBranchId),
     sharedBalance: typeof raw.sharedBalance === "number" ? raw.sharedBalance : 0,
     cupsServed: typeof raw.cupsServed === "number" ? raw.cupsServed : 0,
@@ -392,6 +393,7 @@ export async function createRoom(
     hostId: playerId,
     closed: false,
     kickedPlayerIds: [],
+    processedTxIds: [],
     activeBranchId: normalizeActiveBranchId(seedState?.activeBranchId),
     sharedBalance: seedState?.balance ?? 0,
     cupsServed: seedState?.cupsServed ?? 0,
@@ -519,6 +521,7 @@ export async function joinRoom(
       hostId: playerId,
       closed: false,
       kickedPlayerIds: [],
+      processedTxIds: [],
       activeBranchId: DEFAULT_ACTIVE_BRANCH_ID,
       sharedBalance: 0,
       cupsServed: 0,
@@ -935,6 +938,101 @@ export function signalImmediateExit(
       }
     }
   }
+}
+
+export interface EconomyTransactionInput {
+  transactionId: string;
+  balanceDelta: number;
+  cupsServedDelta?: number;
+  lemonPileCount?: number;
+  ownedUpgrades?: ShopItemId[];
+  purchasedGear?: PurchasedGearMap;
+  kioskLevel?: number;
+  branches?: BranchesMap;
+}
+
+/**
+ * Idempotent room economy update: applies a balanceDelta / cupsServedDelta at most ONCE
+ * per unique `transactionId` inside a Firestore transaction (or localStorage room),
+ * preventing duplicate credits, multi-client race overwrites, or onSnapshot double-counting.
+ */
+export async function applyRoomEconomyTransaction(
+  room: RoomState,
+  txInput: EconomyTransactionInput
+): Promise<RoomState | null> {
+  if (room.closed || !txInput.transactionId) return null;
+  const now = Date.now();
+
+  const applyToRoom = (current: RoomState): RoomState | null => {
+    if (current.closed) return null;
+    const processed = current.processedTxIds ?? [];
+    if (processed.includes(txInput.transactionId)) {
+      // Idempotent no-op: this sale or purchase was already applied
+      return current;
+    }
+    const rawNextBalance = current.sharedBalance + txInput.balanceDelta;
+    if (txInput.balanceDelta < 0 && rawNextBalance < 0) {
+      return null;
+    }
+    const mergedUpgrades = txInput.ownedUpgrades
+      ? Array.from(new Set([...(current.ownedUpgrades ?? []), ...txInput.ownedUpgrades]))
+      : current.ownedUpgrades;
+    const mergedGear = txInput.purchasedGear
+      ? normalizePurchasedGear(mergedUpgrades, {
+          ...current.purchasedGear,
+          ...txInput.purchasedGear,
+        })
+      : current.purchasedGear;
+
+    return {
+      ...current,
+      sharedBalance: Math.max(0, Math.round(rawNextBalance)),
+      cupsServed: Math.max(0, current.cupsServed + (txInput.cupsServedDelta ?? 0)),
+      lemonPileCount:
+        typeof txInput.lemonPileCount === "number"
+          ? Math.max(0, txInput.lemonPileCount)
+          : current.lemonPileCount,
+      ownedUpgrades: mergedUpgrades,
+      purchasedGear: mergedGear,
+      kioskLevel:
+        typeof txInput.kioskLevel === "number"
+          ? Math.max(current.kioskLevel, txInput.kioskLevel)
+          : current.kioskLevel,
+      branches: txInput.branches ?? current.branches,
+      processedTxIds: [...processed.slice(-79), txInput.transactionId],
+      updatedAt: now,
+    };
+  };
+
+  if (room.mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      try {
+        const ref = doc(db, "rooms", room.code);
+        return await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) return null;
+          const current = normalizeRoom(snap.data() as Partial<RoomState>);
+          const next = applyToRoom(current);
+          if (!next) return null;
+          if (next !== current) {
+            tx.set(ref, next);
+          }
+          return next;
+        });
+      } catch {
+        // Fallback to local write if network dropped
+      }
+    }
+  }
+
+  const localExisting = readLocalRoom(room.code) ?? room;
+  const nextLocal = applyToRoom(localExisting);
+  if (!nextLocal) return null;
+  if (nextLocal !== localExisting) {
+    writeLocalRoom(nextLocal);
+  }
+  return nextLocal;
 }
 
 export async function syncRoomProgress(

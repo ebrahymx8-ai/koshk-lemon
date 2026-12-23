@@ -225,11 +225,11 @@ export const SHOP_ITEMS: ShopItem[] = [
     id: "worker_cashier",
     category: "staff",
     name: "كاشير / بائع عند الكشك",
-    description: "يقف عند الكشك ويبيع العصير للزبائن تلقائياً لدخل مستمر.",
+    description: "يخدم الزبائن المنتظرين تلقائياً عند توفر عصير جاهز فعلياً في الوعاء.",
     price: 380,
     icon: "💵",
     accent: "#ef4444",
-    effectLabel: "بيع ودخل تلقائي",
+    effectLabel: "خدمة تلقائية من المخزون",
   },
   {
     id: "worker_manager",
@@ -351,15 +351,31 @@ export function getBranchUpgradeCost(id: BranchId, currentLevel: number): number
   return Math.round(def.baseUpgradeCost * Math.pow(1.65, Math.max(0, currentLevel - 1)));
 }
 
-export function getBranchIncomePerTick(
+/**
+ * Bonus SAR added ONLY when a real cup is actually sold to a served customer.
+ * Starter branch at level 1 without a worker gives +0 bonus so starting balance never changes passively.
+ */
+export function getBranchPerSaleBonus(
   id: BranchId,
   state: { unlocked: boolean; level: number; hasWorker: boolean }
 ): number {
   if (!state.unlocked) return 0;
   const def = getBranchDef(id);
-  const levelMult = 1 + (Math.max(1, state.level) - 1) * 0.6;
-  const workerMult = state.hasWorker ? 1.85 : 1;
-  return Math.round(def.baseIncomePerTick * levelMult * workerMult);
+  const baseUnit =
+    id === "al_awali" ? 0 : Math.max(2, Math.round(def.baseIncomePerTick / 6));
+  const levelBonus = Math.max(0, state.level - 1) * 2;
+  const workerBonus = state.hasWorker ? 3 : 0;
+  return baseUnit + levelBonus + workerBonus;
+}
+
+export function getTotalBranchesSaleBonus(
+  branches?: Record<BranchId, { unlocked: boolean; level: number; hasWorker: boolean }>
+): number {
+  if (!branches) return 0;
+  return BRANCH_DEFINITIONS.reduce(
+    (sum, def) => sum + getBranchPerSaleBonus(def.id, branches[def.id]),
+    0
+  );
 }
 
 export function getCarryLimit(owned: ShopItemId[], kioskLevel = 1): number {
@@ -397,7 +413,8 @@ export function getMaxPitcherJuiceMl(owned: ShopItemId[], kioskLevel = 1): numbe
 export function getCupSellPrice(
   owned: ShopItemId[],
   kioskLevel = 1,
-  activeBranchId: BranchId = DEFAULT_ACTIVE_BRANCH_ID
+  activeBranchId: BranchId = DEFAULT_ACTIVE_BRANCH_ID,
+  branches?: Record<BranchId, { unlocked: boolean; level: number; hasWorker: boolean }>
 ): number {
   let price = BASE_CUP_PRICE_SAR + getKioskLevelDef(kioskLevel).priceBonus;
   if (owned.includes("addon_ice")) price += 3;
@@ -406,6 +423,7 @@ export function getCupSellPrice(
   if (owned.includes("addon_luxury_bottles")) price += 14;
   if (owned.includes("ice_mint_blender")) price += 4;
   if (owned.includes("promo_campaign")) price += 4;
+  price += getTotalBranchesSaleBonus(branches);
   const branch = getBranchDef(activeBranchId);
   return Math.max(1, Math.round(price * branch.priceMultiplier));
 }
