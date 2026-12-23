@@ -298,6 +298,7 @@ export function KoshkLemonGame() {
   const [micMuted, setMicMuted] = useState<boolean>(false);
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
   const [localSpeaking, setLocalSpeaking] = useState<boolean>(false);
+  const [localAudioLevel, setLocalAudioLevel] = useState<number>(0);
   const [audioBlocked, setAudioBlocked] = useState<boolean>(false);
   const [proximityRange, setProximityRange] = useState<number>(
     DEFAULT_PROXIMITY_DISTANCE
@@ -305,6 +306,12 @@ export function KoshkLemonGame() {
   const [loopbackTest, setLoopbackTest] = useState<boolean>(false);
   const [nearbyVoicePeers, setNearbyVoicePeers] = useState<NearbyVoicePeer[]>([]);
   const voiceManagerRef = useRef<ProximityVoiceManager | null>(null);
+  // Persist local microphone MediaStream in a ref so re-renders never drop captured tracks
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const localAudioMetaRef = useRef<{ status: VoiceStatus; level: number }>({
+    status: "idle",
+    level: 0,
+  });
 
   const mobileInputRef = useRef<MobileInputState>({
     forward: false,
@@ -430,6 +437,21 @@ export function KoshkLemonGame() {
     []
   );
 
+  const stopLocalMicStream = useCallback(() => {
+    const stream = localStreamRef.current;
+    if (stream) {
+      stream.getTracks().forEach((track) => track.stop());
+      localStreamRef.current = null;
+    }
+  }, []);
+
+  // Ensure microphone stream is released on component unmount
+  useEffect(() => {
+    return () => {
+      stopLocalMicStream();
+    };
+  }, [stopLocalMicStream]);
+
   const forceExitRoom = useCallback(
     (notice: RoomExitNotice) => {
       if (!roomRef.current) return;
@@ -437,6 +459,7 @@ export function KoshkLemonGame() {
         activeRoomSubRef.current.unsubscribe();
         activeRoomSubRef.current = null;
       }
+      stopLocalMicStream();
       roomRef.current = null;
       remotePresenceRef.current.clear();
       setRoom(null);
@@ -454,7 +477,7 @@ export function KoshkLemonGame() {
       playGameSound("error", muted);
       pushToast(notice.message, "warn");
     },
-    [muted, pushToast]
+    [muted, pushToast, stopLocalMicStream]
   );
 
   // Unified live room snapshot handler (shared by pre-join connectRoomListener and fallback subscribeToRoom)
@@ -611,7 +634,9 @@ export function KoshkLemonGame() {
       mode: room.mode,
       localPlayerId,
       initialMicMuted: micMuted,
+      localStreamRef,
       onStatusChange: (nextStatus) => {
+        localAudioMetaRef.current.status = nextStatus;
         setVoiceStatus(nextStatus);
       },
       onPeerStateChange: () => {
@@ -622,6 +647,7 @@ export function KoshkLemonGame() {
     // Decoupled from room join: mic/WebRTC failures must never block or fail joining a room
     void manager.start().catch((err) => {
       console.error("[voice] proximity voice start failed (non-blocking)", err);
+      localAudioMetaRef.current.status = "unavailable";
       setVoiceStatus("unavailable");
     });
 
@@ -633,7 +659,9 @@ export function KoshkLemonGame() {
       setLoopbackTest(false);
       setNearbyVoicePeers([]);
       setLocalSpeaking(false);
+      setLocalAudioLevel(0);
       setAudioBlocked(false);
+      localAudioMetaRef.current = { status: "idle", level: 0 };
       setVoiceStatus("idle");
     };
     // Intentionally recreate manager only when room code/mode or localPlayerId changes
@@ -815,7 +843,9 @@ export function KoshkLemonGame() {
         syncMeta.heldItem,
         syncMeta.tool,
         syncMeta.pickNonce,
-        syncMeta.equippedGearId
+        syncMeta.equippedGearId,
+        localAudioMetaRef.current.status,
+        localAudioMetaRef.current.level
       ).finally(() => {
         inFlight = false;
         if (queuedSend) {
@@ -856,8 +886,14 @@ export function KoshkLemonGame() {
           connected: false,
           connectionState: "new" as RTCPeerConnectionState,
           speaking: false,
+          audioLevel: 0,
           audioBlocked: false,
         };
+        const resolvedLevel = Math.max(
+          diag.audioLevel,
+          peerMuted ? 0 : (live?.audioLevel ?? 0)
+        );
+        const resolvedSpeaking = !peerMuted && (diag.speaking || resolvedLevel >= 14);
 
         peers.push({
           playerId: p.id,
@@ -868,14 +904,19 @@ export function KoshkLemonGame() {
           inRange,
           audible: inRange && effectiveGain > 0.02,
           micMuted: peerMuted,
-          speaking: !peerMuted && diag.speaking,
+          micStatus: live?.micStatus ?? (diag.connected ? "active" : "idle"),
+          speaking: resolvedSpeaking,
+          audioLevel: resolvedLevel,
           connected: diag.connected,
           connectionState: diag.connectionState,
           audioBlocked: diag.audioBlocked,
         });
       }
 
-      setLocalSpeaking(manager?.isLocalSpeaking() ?? false);
+      const myLevel = manager?.getLocalAudioLevel() ?? 0;
+      localAudioMetaRef.current.level = myLevel;
+      setLocalAudioLevel(myLevel);
+      setLocalSpeaking(myLevel >= 14);
       setAudioBlocked(manager?.hasBlockedAudio() ?? false);
       setNearbyVoicePeers((prev) => {
         if (prev.length === 0 && peers.length === 0) return prev;
@@ -2368,10 +2409,11 @@ export function KoshkLemonGame() {
       activeRoomSubRef.current.unsubscribe();
       activeRoomSubRef.current = null;
     }
+    stopLocalMicStream();
     await leaveRoom(room.code, getPlayerId(), room.mode);
     setRoom(null);
     pushToast("غادرت الغرفة الجماعية", "info");
-  }, [room, getPlayerId, pushToast]);
+  }, [room, getPlayerId, pushToast, stopLocalMicStream]);
 
   const handleKickPlayer = useCallback(
     async (targetPlayerId: string) => {
@@ -2400,12 +2442,18 @@ export function KoshkLemonGame() {
     void voiceManagerRef.current?.resumeAudio().then((ok) => {
       if (ok) setAudioBlocked(false);
     });
-    if (voiceStatus === "denied" || voiceStatus === "unavailable") {
+    if (
+      voiceStatus === "denied" ||
+      voiceStatus === "unavailable" ||
+      voiceStatus === "idle" ||
+      !localStreamRef.current
+    ) {
       if (voiceManagerRef.current) {
+        setMicMuted(false);
         void voiceManagerRef.current.start();
-      } else {
-        setRoomModalOpen(true);
+        return;
       }
+      setRoomModalOpen(true);
       return;
     }
     setMicMuted((prev) => {
@@ -2612,6 +2660,7 @@ export function KoshkLemonGame() {
         playerName={playerName}
         micMuted={micMuted}
         localSpeaking={localSpeaking}
+        localAudioLevel={localAudioLevel}
         audioBlocked={audioBlocked}
         voiceStatus={voiceStatus}
         proximityRange={proximityRange}

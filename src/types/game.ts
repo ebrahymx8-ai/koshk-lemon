@@ -218,7 +218,9 @@ export interface NearbyVoicePeer {
   inRange: boolean;
   audible: boolean;
   micMuted: boolean;
+  micStatus: VoiceStatus;
   speaking: boolean;
+  audioLevel: number; // 0..100 live VAD meter
   connected: boolean;
   connectionState: RTCPeerConnectionState;
   audioBlocked: boolean;

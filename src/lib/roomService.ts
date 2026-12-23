@@ -35,6 +35,7 @@ import type {
   ShopItemId,
   TouchScaleSettings,
   VoiceSignalMessage,
+  VoiceStatus,
 } from "@/types/game";
 
 const LOCAL_STORAGE_PREFIX = "koshk-lemon-room:";
@@ -59,6 +60,8 @@ export interface PlayerPresencePayload {
   rotationY: number;
   moving: boolean;
   micMuted: boolean;
+  micStatus?: VoiceStatus;
+  audioLevel?: number;
   heldItem?: HeldItem;
   cupAddons?: JuiceAddonId[];
   tool?: "none" | "scoop" | "basket";
@@ -1616,7 +1619,9 @@ export async function updatePlayerPresence(
   heldItem: HeldItem,
   tool: "none" | "scoop" | "basket",
   pickNonce: number,
-  equippedGearId: ShopItemId | null = null
+  equippedGearId: ShopItemId | null = null,
+  micStatus: VoiceStatus = "idle",
+  audioLevel = 0
 ): Promise<void> {
   const code = normalizeRoomCode(codeInput);
   const now = Date.now();
@@ -1635,6 +1640,8 @@ export async function updatePlayerPresence(
     rotationY: Math.round(rotationY * 100) / 100,
     moving,
     micMuted,
+    micStatus,
+    audioLevel: Math.max(0, Math.min(100, Math.round(audioLevel))),
     heldItem: {
       type: heldItem.type,
       count: heldItem.count,
@@ -1697,6 +1704,8 @@ export function subscribeRoomPresence(
       ...raw,
       velocity,
       moving: Boolean(raw.moving),
+      micStatus: raw.micStatus ?? "idle",
+      audioLevel: typeof raw.audioLevel === "number" ? raw.audioLevel : 0,
       heldItem: raw.heldItem
         ? {
             type: raw.heldItem.type,

@@ -18,6 +18,7 @@ interface RoomModalProps {
   playerName: string;
   micMuted: boolean;
   localSpeaking: boolean;
+  localAudioLevel: number;
   audioBlocked: boolean;
   voiceStatus: VoiceStatus;
   proximityRange: number;
@@ -70,17 +71,67 @@ function getConnectionStateBadge(state: RTCPeerConnectionState): {
 } {
   switch (state) {
     case "connected":
-      return { label: "🟢 متصل", className: "bg-emerald-100 text-emerald-800" };
+      return { label: "🟢 connected", className: "bg-emerald-100 text-emerald-800" };
     case "connecting":
-      return { label: "🟡 جاري الاتصال", className: "bg-amber-100 text-amber-800" };
+      return { label: "🟡 connecting", className: "bg-amber-100 text-amber-800" };
     case "failed":
+      return { label: "🔴 failed", className: "bg-red-100 text-red-700" };
     case "disconnected":
-      return { label: "🔴 متعثر", className: "bg-red-100 text-red-700" };
+      return { label: "🔴 disconnected", className: "bg-red-100 text-red-700" };
     case "closed":
-      return { label: "⚫ مغلق", className: "bg-slate-200 text-slate-600" };
+      return { label: "⚫ closed", className: "bg-slate-200 text-slate-600" };
     default:
-      return { label: "⚪ جاهز", className: "bg-slate-100 text-slate-600" };
+      return { label: "🟡 connecting", className: "bg-slate-100 text-slate-600" };
   }
+}
+
+function getMicStatusBadge(
+  status: VoiceStatus,
+  muted: boolean
+): { label: string; className: string } {
+  if (status === "denied") {
+    return { label: "🚫 مرفوض من المتصفح", className: "bg-red-100 text-red-700" };
+  }
+  if (status === "unavailable") {
+    return { label: "⚠️ لا يوجد مايك", className: "bg-amber-100 text-amber-800" };
+  }
+  if (muted) {
+    return { label: "🔇 مكتوم", className: "bg-slate-200 text-slate-700" };
+  }
+  if (status === "active") {
+    return { label: "🎙️ مفعّل", className: "bg-emerald-100 text-emerald-800" };
+  }
+  if (status === "connecting") {
+    return { label: "🟡 جاري تفعيل المايك", className: "bg-amber-100 text-amber-800" };
+  }
+  return { label: "⚪ غير مفعّل", className: "bg-slate-100 text-slate-600" };
+}
+
+function VoiceLevelMeter({ level, active }: { level: number; active: boolean }) {
+  const pct = Math.max(0, Math.min(100, Math.round(level)));
+  return (
+    <div
+      className="flex items-center gap-1 rounded-full bg-slate-200/80 px-1.5 py-0.5"
+      title={`مستوى التقاط الصوت: ${pct}%`}
+    >
+      <span className="text-[10px] leading-none">{active ? "🗣️" : "🎚️"}</span>
+      <div className="h-2 w-12 overflow-hidden rounded-full bg-slate-300">
+        <div
+          className={`h-full rounded-full transition-all duration-100 ${
+            pct >= 60
+              ? "bg-emerald-500"
+              : pct >= 14
+                ? "bg-green-500"
+                : "bg-slate-400"
+          }`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <span className="w-6 text-left font-mono text-[9px] font-black text-slate-700">
+        {pct}%
+      </span>
+    </div>
+  );
 }
 
 export function RoomModal({
@@ -90,6 +141,7 @@ export function RoomModal({
   playerName,
   micMuted,
   localSpeaking,
+  localAudioLevel,
   audioBlocked,
   voiceStatus,
   proximityRange,
@@ -397,54 +449,49 @@ export function RoomModal({
                             <>
                               <span
                                 className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
-                                  micMuted
-                                    ? "bg-red-100 text-red-700"
-                                    : localSpeaking
-                                      ? "bg-emerald-500 text-white"
-                                      : "bg-emerald-100 text-emerald-700"
+                                  getMicStatusBadge(voiceStatus, micMuted).className
                                 }`}
                               >
-                                {micMuted
-                                  ? "🔇 مكتوم"
-                                  : localSpeaking
-                                    ? "🗣️ يتحدث"
-                                    : "🎙️ مفتوح"}
+                                {getMicStatusBadge(voiceStatus, micMuted).label}
                               </span>
-                              <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-black text-sky-800">
-                                {voiceStatus === "active"
-                                  ? "🟢 المايك جاهز"
-                                  : voiceStatus === "connecting"
-                                    ? "🟡 تهيئة"
-                                    : "🔴 بدون مايك"}
-                              </span>
+                              <VoiceLevelMeter
+                                level={micMuted ? 0 : localAudioLevel}
+                                active={localSpeaking}
+                              />
+                              {(voiceStatus === "denied" ||
+                                voiceStatus === "unavailable" ||
+                                voiceStatus === "idle") && (
+                                <button
+                                  type="button"
+                                  onClick={onRetryMic}
+                                  className="cursor-pointer rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-black text-slate-950 hover:bg-amber-300"
+                                >
+                                  تفعيل المايك
+                                </button>
+                              )}
                             </>
                           ) : peer ? (
                             <>
                               <span
                                 className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
-                                  peer.micMuted
-                                    ? "bg-slate-200 text-slate-600"
-                                    : peer.speaking
-                                      ? "bg-emerald-500 text-white"
-                                      : peer.audible
-                                        ? "bg-emerald-100 text-emerald-700"
-                                        : "bg-amber-100 text-amber-800"
+                                  getMicStatusBadge(peer.micStatus, peer.micMuted).className
                                 }`}
                               >
-                                {peer.micMuted
-                                  ? "🔇 مكتوم"
-                                  : peer.speaking
-                                    ? `🗣️ يتحدث (${peer.distance.toFixed(1)}م)`
-                                    : peer.audible
-                                      ? `🔊 مسموع (${peer.distance.toFixed(1)}م)`
-                                      : `بعيد (${peer.distance.toFixed(1)}م)`}
+                                {getMicStatusBadge(peer.micStatus, peer.micMuted).label}
                               </span>
+                              <VoiceLevelMeter
+                                level={peer.micMuted ? 0 : peer.audioLevel}
+                                active={peer.speaking}
+                              />
                               <span
                                 className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
                                   getConnectionStateBadge(peer.connectionState).className
                                 }`}
                               >
                                 {getConnectionStateBadge(peer.connectionState).label}
+                              </span>
+                              <span className="text-[10px] font-bold text-slate-500">
+                                ({peer.distance.toFixed(1)}م)
                               </span>
                               {peer.audioBlocked && (
                                 <button
@@ -457,8 +504,8 @@ export function RoomModal({
                               )}
                             </>
                           ) : (
-                            <span className="text-xs font-bold text-slate-400">
-                              بانتظار الاتصال
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-black text-slate-500">
+                              🟡 connecting
                             </span>
                           )}
                           <span className="text-[11px] font-bold text-slate-500">

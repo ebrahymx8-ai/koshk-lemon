@@ -39,9 +39,9 @@ export function computeDistance3D(
 interface PeerAudioEntry {
   remoteId: string;
   pairId: string;
-  polite: boolean;
+  isInitiator: boolean; // Deterministic: localPlayerId < remoteId initiates offers
+  polite: boolean; // Deterministic: localPlayerId > remoteId yields on glare
   pc: RTCPeerConnection;
-  audioTransceiver: RTCRtpTransceiver;
   audioEl: HTMLAudioElement | null;
   remoteStream: MediaStream | null;
   analyser: AnalyserNode | null;
@@ -56,6 +56,7 @@ interface PeerAudioEntry {
   connectionState: RTCPeerConnectionState;
   audioBlocked: boolean;
   speaking: boolean;
+  audioLevel: number; // 0..100
 }
 
 function makeSignalId(): string {
@@ -76,16 +77,23 @@ function computeRmsLevel(
   return Math.sqrt(sumSq / buf.length);
 }
 
+function rmsToMeterPercent(rms: number): number {
+  // Maps quiet room ~0.005 -> 0% and normal speech ~0.18 -> 100% smoothly
+  const normalized = Math.max(0, (rms - 0.006) / 0.16);
+  return Math.max(0, Math.min(100, Math.round(normalized * 100)));
+}
+
 export class ProximityVoiceManager {
   private roomCode: string;
   private mode: "firebase" | "local";
   private localPlayerId: string;
+  private localStreamRef: { current: MediaStream | null };
   private onStatusChange: (status: VoiceStatus) => void;
   private onPeerStateChange: () => void;
 
   private status: VoiceStatus = "idle";
   private micMuted = false;
-  private localStream: MediaStream | null = null;
+  private startingMicPromise: Promise<void> | null = null;
   private audioCtx: AudioContext | null = null;
   private localAnalyser: AnalyserNode | null = null;
   private localAnalyserSource: MediaStreamAudioSourceNode | null = null;
@@ -102,6 +110,7 @@ export class ProximityVoiceManager {
     mode: "firebase" | "local";
     localPlayerId: string;
     initialMicMuted: boolean;
+    localStreamRef?: { current: MediaStream | null };
     onStatusChange: (status: VoiceStatus) => void;
     onPeerStateChange: () => void;
   }) {
@@ -109,8 +118,22 @@ export class ProximityVoiceManager {
     this.mode = options.mode;
     this.localPlayerId = options.localPlayerId;
     this.micMuted = options.initialMicMuted;
+    this.localStreamRef = options.localStreamRef ?? { current: null };
     this.onStatusChange = options.onStatusChange;
     this.onPeerStateChange = options.onPeerStateChange;
+  }
+
+  private getLocalStream(): MediaStream | null {
+    const stream = this.localStreamRef.current;
+    if (!stream) return null;
+    const hasLiveTrack = stream
+      .getAudioTracks()
+      .some((t) => t.readyState === "live");
+    if (!hasLiveTrack) {
+      this.localStreamRef.current = null;
+      return null;
+    }
+    return stream;
   }
 
   private setStatus(next: VoiceStatus): void {
@@ -169,6 +192,11 @@ export class ProximityVoiceManager {
     }
   }
 
+  /**
+   * Captures the device's own microphone via `getUserMedia({ audio: true })`, stores it
+   * in `localStreamRef` (persisting across re-renders), and attaches tracks to all open
+   * peer connections (with automatic renegotiation if any connection was already opened).
+   */
   async start(): Promise<void> {
     if (this.disposed) return;
 
@@ -181,75 +209,177 @@ export class ProximityVoiceManager {
       return;
     }
 
-    if (this.localStream) {
+    const existing = this.getLocalStream();
+    if (existing) {
+      this.applyMicMuteToTracks();
+      this.attachLocalAnalyser(existing);
       this.setStatus("active");
-      await this.attachLocalTrackToAllPeers();
+      await this.attachLocalTracksToAllPeers();
       return;
     }
 
-    this.setStatus("connecting");
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video: false,
-      });
-
-      if (this.disposed) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-
-      this.localStream = stream;
-      this.applyMicMuteToTracks();
-      this.attachLocalAnalyser(stream);
-      this.setStatus("active");
-
-      // Immediately attach the mic track via replaceTrack on every existing peer's sendrecv transceiver
-      await this.attachLocalTrackToAllPeers();
-    } catch (err) {
-      if (this.disposed) return;
-      const name = err instanceof Error ? err.name : "";
-      if (
-        name === "NotAllowedError" ||
-        name === "PermissionDeniedError" ||
-        name === "SecurityError"
-      ) {
-        this.setStatus("denied");
-      } else {
-        this.setStatus("unavailable");
-      }
+    if (this.startingMicPromise) {
+      return this.startingMicPromise;
     }
+
+    this.setStatus("connecting");
+    this.startingMicPromise = (async () => {
+      try {
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+            video: false,
+          });
+        } catch (constraintErr) {
+          const name = constraintErr instanceof Error ? constraintErr.name : "";
+          if (
+            name === "NotAllowedError" ||
+            name === "PermissionDeniedError" ||
+            name === "SecurityError"
+          ) {
+            throw constraintErr;
+          }
+          // Fallback to plain `{ audio: true }` on devices rejecting advanced constraints
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        }
+
+        if (this.disposed) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        this.localStreamRef.current = stream;
+        this.applyMicMuteToTracks();
+        this.attachLocalAnalyser(stream);
+        this.setStatus("active");
+
+        // Immediately add/replace local mic track on ALL open RTCPeerConnections & renegotiate if needed
+        await this.attachLocalTracksToAllPeers();
+      } catch (err) {
+        if (this.disposed) return;
+        const name = err instanceof Error ? err.name : "";
+        if (
+          name === "NotAllowedError" ||
+          name === "PermissionDeniedError" ||
+          name === "SecurityError"
+        ) {
+          this.setStatus("denied");
+        } else {
+          this.setStatus("unavailable");
+        }
+      } finally {
+        this.startingMicPromise = null;
+      }
+    })();
+
+    return this.startingMicPromise;
   }
 
-  private async attachLocalTrackToAllPeers(): Promise<void> {
-    if (!this.localStream || this.disposed) return;
-    const audioTrack = this.localStream.getAudioTracks()[0] ?? null;
-    if (!audioTrack) return;
+  /**
+   * Ensures all audio tracks from `localStream` are attached to a single `RTCPeerConnection`
+   * using standard Unified Plan semantics (no orphaned transceivers!).
+   * Returns `true` if SDP renegotiation is needed so the remote peer receives our track.
+   */
+  private async ensureLocalTracksOnPeer(entry: PeerAudioEntry): Promise<boolean> {
+    const stream = this.getLocalStream();
+    if (!stream || this.disposed) return false;
+    const tracks = stream.getAudioTracks();
+    if (tracks.length === 0) return false;
+
+    const pc = entry.pc;
+    let needsRenegotiation = false;
+
+    for (const track of tracks) {
+      // 1. Already sending this exact track?
+      const alreadySending = pc
+        .getSenders()
+        .some((s) => s.track && s.track.id === track.id);
+      if (alreadySending) {
+        const matchedTransceiver = pc
+          .getTransceivers()
+          .find((tr) => tr.sender.track?.id === track.id);
+        if (matchedTransceiver) {
+          if (matchedTransceiver.direction !== "sendrecv") {
+            matchedTransceiver.direction = "sendrecv";
+          }
+          if (
+            matchedTransceiver.currentDirection &&
+            matchedTransceiver.currentDirection !== "sendrecv" &&
+            matchedTransceiver.currentDirection !== "sendonly"
+          ) {
+            needsRenegotiation = true;
+          }
+        }
+        continue;
+      }
+
+      // 2. Reuse an active audio transceiver (e.g. from incoming remote offer or initial offerer m-line)
+      const audioTransceiver = pc
+        .getTransceivers()
+        .find(
+          (tr) =>
+            tr.currentDirection !== "stopped" &&
+            tr.direction !== "stopped" &&
+            (tr.receiver.track?.kind === "audio" || tr.sender.track?.kind === "audio")
+        );
+
+      if (audioTransceiver) {
+        try {
+          audioTransceiver.direction = "sendrecv";
+          await audioTransceiver.sender.replaceTrack(track);
+          if (typeof audioTransceiver.sender.setStreams === "function") {
+            audioTransceiver.sender.setStreams(stream);
+          }
+          if (
+            audioTransceiver.currentDirection !== "sendrecv" &&
+            audioTransceiver.currentDirection !== "sendonly"
+          ) {
+            needsRenegotiation = true;
+          }
+        } catch {
+          pc.addTrack(track, stream);
+          needsRenegotiation = true;
+        }
+      } else {
+        // 3. No audio transceiver yet -> standard `pc.addTrack(track, localStream)`
+        pc.addTrack(track, stream);
+        needsRenegotiation = true;
+      }
+    }
+
+    return needsRenegotiation;
+  }
+
+  private async attachLocalTracksToAllPeers(): Promise<void> {
+    if (!this.getLocalStream() || this.disposed) return;
 
     for (const entry of this.peers.values()) {
       try {
-        entry.audioTransceiver.direction = "sendrecv";
-        await entry.audioTransceiver.sender.replaceTrack(audioTrack);
-        // Renegotiate if the negotiated direction wasn't already sendrecv
-        if (
-          entry.audioTransceiver.currentDirection !== "sendrecv" &&
-          entry.pc.signalingState === "stable"
-        ) {
-          await this.createAndSendOffer(entry);
+        const needsRenegotiation = await this.ensureLocalTracksOnPeer(entry);
+        if (needsRenegotiation && entry.pc.signalingState === "stable") {
+          // If the connection was already negotiated without our mic (e.g. late mic enable), renegotiate now!
+          if (entry.pc.remoteDescription || entry.isInitiator) {
+            await this.createAndSendOffer(entry);
+          }
         }
-      } catch {
-        // Ignore transient replaceTrack errors on closing peers
+      } catch (err) {
+        console.error("[voice] attachLocalTracksToAllPeers error", {
+          pairId: entry.pairId,
+          err,
+        });
       }
     }
   }
 
   private applyMicMuteToTracks(): void {
-    if (!this.localStream) return;
-    this.localStream.getAudioTracks().forEach((track) => {
+    const stream = this.getLocalStream();
+    if (!stream) return;
+    stream.getAudioTracks().forEach((track) => {
       track.enabled = !this.micMuted;
     });
     if (this.loopbackGain && this.audioCtx) {
@@ -283,7 +413,7 @@ export class ProximityVoiceManager {
 
     for (const entry of this.peers.values()) {
       if (entry.audioEl && entry.remoteStream) {
-        entry.audioEl.muted = false;
+        entry.audioEl.muted = entry.targetGain <= 0.005;
         entry.audioEl.volume = Math.max(0, Math.min(1, entry.targetGain));
         try {
           await entry.audioEl.play();
@@ -309,9 +439,14 @@ export class ProximityVoiceManager {
     return false;
   }
 
+  getLocalAudioLevel(): number {
+    if (this.micMuted || !this.getLocalStream()) return 0;
+    const rms = computeRmsLevel(this.localAnalyser, this.localAnalyserBuf);
+    return rmsToMeterPercent(rms);
+  }
+
   isLocalSpeaking(): boolean {
-    if (this.micMuted || !this.localStream) return false;
-    return computeRmsLevel(this.localAnalyser, this.localAnalyserBuf) > 0.028;
+    return this.getLocalAudioLevel() >= 14;
   }
 
   setLoopbackTest(enabled: boolean): void {
@@ -328,11 +463,12 @@ export class ProximityVoiceManager {
       return;
     }
 
-    if (!this.localStream) return;
+    const stream = this.getLocalStream();
+    if (!stream) return;
     const ctx = this.ensureAudioContext();
     if (!ctx) return;
     if (!this.loopbackSource) {
-      this.loopbackSource = ctx.createMediaStreamSource(this.localStream);
+      this.loopbackSource = ctx.createMediaStreamSource(stream);
       this.loopbackGain = ctx.createGain();
       this.loopbackGain.gain.value = this.micMuted ? 0 : 0.32;
       this.loopbackSource.connect(this.loopbackGain);
@@ -341,8 +477,8 @@ export class ProximityVoiceManager {
   }
 
   /**
-   * Synchronizes full-mesh peer connections with ALL other online players in the room
-   * (every pair gets its own `minId_maxId` signaling channel — never host-only).
+   * Synchronizes full-mesh peer connections with ALL other online players in the room.
+   * Rule: lexicographically smaller `playerId` initiates the initial offer to prevent glare.
    */
   syncPeers(remotePlayerIds: string[]): void {
     if (this.disposed) return;
@@ -359,8 +495,8 @@ export class ProximityVoiceManager {
     for (const remoteId of activeSet) {
       if (!this.peers.has(remoteId)) {
         const entry = this.createPeerEntry(remoteId);
-        // Deterministic initiator per pair (minId offers immediately; both sides can renegotiate via Perfect Negotiation)
-        if (!entry.polite) {
+        // Fixed deterministic offer initiator: smaller playerId starts the initial offer
+        if (entry.isInitiator) {
           void this.createAndSendOffer(entry);
         }
       }
@@ -369,26 +505,28 @@ export class ProximityVoiceManager {
 
   private createPeerEntry(remoteId: string): PeerAudioEntry {
     const pairId = getVoicePairId(this.localPlayerId, remoteId);
-    // Perfect Negotiation: lexicographically greater ID is the polite peer on offer glare
-    const polite = this.localPlayerId > remoteId;
+    const isInitiator = this.localPlayerId < remoteId;
+    const polite = !isInitiator;
     const pc = new RTCPeerConnection(RTC_CONFIG);
 
-    // ALWAYS negotiate a bidirectional `sendrecv` transceiver so late mic grants work immediately via replaceTrack!
-    const existingTrack = this.localStream?.getAudioTracks()[0] ?? null;
-    const audioTransceiver = pc.addTransceiver("audio", {
-      direction: "sendrecv",
-      streams: this.localStream ? [this.localStream] : [],
-    });
-    if (existingTrack) {
-      void audioTransceiver.sender.replaceTrack(existingTrack).catch(() => {});
+    // Add all local microphone tracks via `pc.addTrack(track, localStream)` right away if available!
+    // Never pre-add an empty transceiver on the Answerer so Unified Plan never orphans a transceiver.
+    const stream = this.getLocalStream();
+    if (stream) {
+      stream.getAudioTracks().forEach((track) => {
+        pc.addTrack(track, stream);
+      });
+    } else if (isInitiator) {
+      // Offerer without mic yet still negotiates a single audio m-line to receive remote audio
+      pc.addTransceiver("audio", { direction: "recvonly" });
     }
 
     const entry: PeerAudioEntry = {
       remoteId,
       pairId,
+      isInitiator,
       polite,
       pc,
-      audioTransceiver,
       audioEl: null,
       remoteStream: null,
       analyser: null,
@@ -398,11 +536,12 @@ export class ProximityVoiceManager {
       unsubPair: () => {},
       makingOffer: false,
       ignoreOffer: false,
-      targetGain: 0,
+      targetGain: 0.85,
       connected: false,
       connectionState: pc.connectionState,
       audioBlocked: false,
       speaking: false,
+      audioLevel: 0,
     };
 
     pc.onicecandidate = (event) => {
@@ -423,11 +562,8 @@ export class ProximityVoiceManager {
       const state = pc.connectionState;
       entry.connectionState = state;
       entry.connected = state === "connected";
-      if (state === "failed") {
-        // Attempt clean ICE restart if the connection drops
-        if (!entry.polite && !this.disposed) {
-          void this.createAndSendOffer(entry, true);
-        }
+      if (state === "failed" && entry.isInitiator && !this.disposed) {
+        void this.createAndSendOffer(entry, true);
       }
       this.onPeerStateChange();
     };
@@ -438,6 +574,10 @@ export class ProximityVoiceManager {
         if (entry.connectionState === "new" || entry.connectionState === "connecting") {
           entry.connectionState = "connected";
         }
+        this.onPeerStateChange();
+      } else if (pc.iceConnectionState === "failed") {
+        entry.connected = false;
+        entry.connectionState = "failed";
         this.onPeerStateChange();
       }
     };
@@ -471,12 +611,13 @@ export class ProximityVoiceManager {
     if (this.disposed) return;
     entry.remoteStream = stream;
 
-    // Dedicated unmuted `<audio playsInline>` element per remote peer for reliable web & mobile playback
+    // Dedicated unmuted `<audio autoPlay playsInline>` element per remote peer
     if (typeof document !== "undefined") {
       if (!entry.audioEl) {
         const audioEl = document.createElement("audio");
         audioEl.autoplay = true;
         audioEl.muted = false;
+        audioEl.setAttribute("autoplay", "true");
         audioEl.setAttribute("playsinline", "true");
         audioEl.setAttribute("webkit-playsinline", "true");
         (audioEl as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
@@ -489,7 +630,7 @@ export class ProximityVoiceManager {
       }
 
       entry.audioEl.srcObject = stream;
-      entry.audioEl.muted = false;
+      entry.audioEl.muted = entry.targetGain <= 0.005;
       entry.audioEl.volume = Math.max(0, Math.min(1, entry.targetGain));
       void entry.audioEl
         .play()
@@ -504,7 +645,7 @@ export class ProximityVoiceManager {
         });
     }
 
-    // Attach non-destination AnalyserNode for live remote speaking detection (no duplicate audio output!)
+    // Attach non-destination AnalyserNode for live remote VAD level meter (no duplicate audio output!)
     const ctx = this.ensureAudioContext();
     if (ctx) {
       try {
@@ -518,7 +659,7 @@ export class ProximityVoiceManager {
         entry.analyser = analyser;
         entry.analyserBuf = new Uint8Array(new ArrayBuffer(analyser.fftSize));
       } catch {
-        // Speaking meter is optional if AudioContext cannot bind remote stream
+        // VAD meter is optional if AudioContext cannot bind remote stream
       }
     }
   }
@@ -530,6 +671,8 @@ export class ProximityVoiceManager {
     if (this.disposed || entry.makingOffer) return;
     entry.makingOffer = true;
     try {
+      // Ensure local mic tracks are attached before creating every offer
+      await this.ensureLocalTracksOnPeer(entry);
       const offer = await entry.pc.createOffer({
         offerToReceiveAudio: true,
         iceRestart,
@@ -586,12 +729,9 @@ export class ProximityVoiceManager {
         }
 
         await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
-        // Ensure our local mic track is attached & direction is sendrecv before answering
-        const localTrack = this.localStream?.getAudioTracks()[0] ?? null;
-        entry.audioTransceiver.direction = "sendrecv";
-        if (localTrack && entry.audioTransceiver.sender.track !== localTrack) {
-          await entry.audioTransceiver.sender.replaceTrack(localTrack);
-        }
+
+        // Attach local mic tracks onto the negotiated audio transceiver BEFORE creating the answer!
+        await this.ensureLocalTracksOnPeer(entry);
 
         await this.flushCandidates(entry);
         const answer = await pc.createAnswer();
@@ -660,6 +800,7 @@ export class ProximityVoiceManager {
     connected: boolean;
     connectionState: RTCPeerConnectionState;
     speaking: boolean;
+    audioLevel: number;
     audioBlocked: boolean;
   } {
     const entry = this.peers.get(remoteId);
@@ -668,15 +809,18 @@ export class ProximityVoiceManager {
         connected: false,
         connectionState: "new",
         speaking: false,
+        audioLevel: 0,
         audioBlocked: false,
       };
     }
     const rms = computeRmsLevel(entry.analyser, entry.analyserBuf);
-    entry.speaking = entry.connected && rms > 0.025;
+    entry.audioLevel = entry.connected ? rmsToMeterPercent(rms) : 0;
+    entry.speaking = entry.connected && entry.audioLevel >= 14;
     return {
       connected: entry.connected,
       connectionState: entry.connectionState,
       speaking: entry.speaking,
+      audioLevel: entry.audioLevel,
       audioBlocked: entry.audioBlocked,
     };
   }
@@ -737,10 +881,6 @@ export class ProximityVoiceManager {
     this.localAnalyserSource = null;
     this.localAnalyser = null;
     this.localAnalyserBuf = null;
-    if (this.localStream) {
-      this.localStream.getTracks().forEach((track) => track.stop());
-      this.localStream = null;
-    }
     if (this.audioContainerEl) {
       this.audioContainerEl.remove();
       this.audioContainerEl = null;
