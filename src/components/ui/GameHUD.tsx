@@ -177,84 +177,94 @@ export function GameHUD({
 
   return (
     <div
-      className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-3 sm:p-4"
+      className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between"
+      style={{
+        paddingTop: "max(0.75rem, env(safe-area-inset-top))",
+        paddingRight: "max(0.75rem, env(safe-area-inset-right))",
+        paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))",
+        paddingLeft: "max(0.75rem, env(safe-area-inset-left))",
+      }}
       dir="rtl"
     >
-      {/* === TOP HUD BAR === */}
-      <div className="flex flex-col gap-1.5">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          {/* Right cluster (RTL start): Balance, Room & Stats */}
-          <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-            {/* Balance Card */}
-            <div className="flex items-center gap-2.5 rounded-2xl border-3 border-amber-400 bg-white/95 px-4 py-2 shadow-lg">
-              <span className="text-2xl">💰</span>
-              <div>
-                <div className="text-[11px] font-extrabold text-slate-500">
-                  {room ? `الرصيد المشترك • غرفة #${room.code}` : "الرصيد"}
-                </div>
-                <div className="text-xl font-black leading-none text-amber-600">
-                  {balance} ريال
-                </div>
-              </div>
-            </div>
-
-            {/* Lemon Pile, Pitcher, Kiosk Level & Branches Status */}
-            <div className="hidden items-center gap-2.5 rounded-2xl border-2 border-yellow-300 bg-white/90 px-3.5 py-2 text-xs font-extrabold text-slate-700 shadow md:flex">
-              <span>
-                🍋 الجبل: {lemonPileCount}/{INITIAL_LEMON_PILE}
-              </span>
-              <span className="text-slate-300">|</span>
-              <span>
-                🫗 الوعاء: {pitcherJuiceMl}/{maxPitcherMl} مل
-              </span>
-              <span className="text-slate-300">|</span>
-              <span>⛺ كشك {kioskLevel}</span>
-              {openBranchesCount > 0 && (
-                <>
-                  <span className="text-slate-300">|</span>
-                  <span className="text-emerald-700">
-                    🗺️ فروع: {openBranchesCount}
-                  </span>
-                </>
-              )}
-              <span className="text-slate-300">|</span>
-              <span>🥤 مباع: {cupsServed}</span>
-            </div>
+      {/* === TOP HUD SPLIT LEFT & RIGHT (Center stays completely clear) === */}
+      <div
+        dir="ltr"
+        className="flex items-start justify-between gap-3"
+      >
+        {/* === TOP-LEFT CORNER: Status Bar + Control Buttons Stack === */}
+        <div
+          dir="ltr"
+          className="pointer-events-auto flex max-w-[64%] flex-col items-start gap-1.5 sm:max-w-[58%]"
+        >
+          {/* Row 1: Compact Status Bar (Mountain, Pitcher, Kiosk, Branches, Sold) */}
+          <div
+            dir="rtl"
+            className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-2xl border-2 border-yellow-300 bg-white/92 px-2.5 py-1.5 text-[11px] font-extrabold text-slate-700 shadow-md backdrop-blur-xs sm:gap-x-2.5 sm:px-3.5 sm:py-1.5 sm:text-xs"
+          >
+            <span>
+              🍋 الجبل: {lemonPileCount}/{INITIAL_LEMON_PILE}
+            </span>
+            <span className="text-slate-300">|</span>
+            <span>
+              🫗 الوعاء: {pitcherJuiceMl}/{maxPitcherMl} مل
+            </span>
+            <span className="text-slate-300">|</span>
+            <span>⛺ كشك {kioskLevel}</span>
+            {openBranchesCount > 0 && (
+              <>
+                <span className="text-slate-300">|</span>
+                <span className="text-emerald-700">
+                  🗺️ فروع: {openBranchesCount}
+                </span>
+              </>
+            )}
+            <span className="text-slate-300">|</span>
+            <span>🥤 مباع: {cupsServed}</span>
           </div>
 
-          {/* Left cluster (RTL end): Shop Button, Online Room Button, Mic & Toggles */}
-          <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+          {/* Row 2: Spaced Control Buttons (Sound, Fullscreen, Mobile Mode, Mic, Online Room) */}
+          <div
+            dir="ltr"
+            className="flex flex-wrap items-center justify-start gap-1.5 sm:gap-2"
+          >
+            {/* Sound Mute/Unmute */}
             <button
               type="button"
-              onClick={onOpenShop}
-              className="flex cursor-pointer items-center gap-2 rounded-2xl border-3 border-amber-300 bg-gradient-to-b from-red-500 to-red-600 px-4 py-2 text-sm font-black text-white shadow-lg transition hover:brightness-110 active:scale-95"
+              onClick={onToggleMute}
+              title={muted ? "تشغيل الصوت" : "كتم الصوت"}
+              aria-label={muted ? "تشغيل الصوت" : "كتم الصوت"}
+              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border-2 border-white/80 bg-white/92 text-sm font-black text-slate-700 shadow transition hover:bg-white active:scale-95 sm:h-10 sm:w-10"
             >
-              <span>🛒</span>
-              <span>المتجر</span>
-              <kbd className="hidden rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
-                B
-              </kbd>
+              {muted ? "🔈" : "🔊"}
             </button>
 
+            {/* Fullscreen / Landscape Lock */}
             <button
               type="button"
-              onClick={onOpenRoom}
-              className="flex cursor-pointer items-center gap-2 rounded-2xl border-2 border-sky-300 bg-sky-600/95 px-3.5 py-2 text-sm font-black text-white shadow-lg transition hover:bg-sky-500 active:scale-95"
+              onClick={() => void requestLandscapeFullscreen()}
+              title="ملء الشاشة بالوضع الأفقي"
+              aria-label="ملء الشاشة"
+              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border-2 border-amber-300 bg-amber-400/95 text-sm font-black text-slate-950 shadow transition hover:bg-amber-300 active:scale-95 sm:h-10 sm:w-10"
             >
-              <span>👥</span>
-              <span>
-                {room
-                  ? `غرفة ${room.code} (${room.players.length}/${MAX_ROOM_PLAYERS})`
-                  : "غرفة أونلاين"}
-              </span>
-              <span
-                className={`h-2.5 w-2.5 rounded-full ${
-                  room?.mode === "firebase" ? "bg-emerald-300" : "bg-amber-300"
-                }`}
-              />
+              ⛶
             </button>
 
-            {/* Mic Mute / Unmute Button (Proximity Voice Chat) */}
+            {/* Mobile Touch Controls Toggle */}
+            <button
+              type="button"
+              onClick={onToggleMobileControls}
+              title="أزرار التحكم باللمس"
+              aria-label="أزرار التحكم باللمس"
+              className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border-2 text-sm font-black shadow transition active:scale-95 sm:h-10 sm:w-10 ${
+                showMobileControls
+                  ? "border-emerald-300 bg-emerald-500 text-white"
+                  : "border-white/80 bg-white/92 text-slate-700 hover:bg-white"
+              }`}
+            >
+              📱
+            </button>
+
+            {/* Mic Mute / Unmute Button */}
             <button
               type="button"
               onClick={onToggleMicMute}
@@ -268,85 +278,101 @@ export function GameHUD({
                       : "كتم الميكروفون (V)"
               }
               aria-label={micMuted ? "فتح الميكروفون" : "كتم الميكروفون"}
-              className={`flex cursor-pointer items-center gap-1 rounded-2xl border-2 px-3 py-2 text-sm font-black shadow transition active:scale-95 ${
+              className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border-2 text-sm font-black shadow transition active:scale-95 sm:h-10 sm:w-10 ${
                 voiceStatus === "denied" || voiceStatus === "unavailable"
                   ? "border-amber-300 bg-amber-100 text-amber-800"
                   : micMuted
                     ? "border-red-300 bg-red-500 text-white"
                     : room && voiceStatus === "active"
                       ? "border-emerald-300 bg-emerald-500 text-white"
-                      : "border-white/70 bg-white/90 text-slate-700 hover:bg-white"
+                      : "border-white/80 bg-white/92 text-slate-700 hover:bg-white"
               }`}
             >
-              <span>{micMuted ? "🔇" : "🎙️"}</span>
-              <span className="hidden text-xs sm:inline">
-                {micMuted ? "مكتوم" : "مايك"}
+              {micMuted ? "🔇" : "🎙️"}
+            </button>
+
+            {/* Online Room Button */}
+            <button
+              type="button"
+              dir="rtl"
+              onClick={onOpenRoom}
+              className="flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border-2 border-sky-300 bg-sky-600/95 px-3 text-xs font-black text-white shadow transition hover:bg-sky-500 active:scale-95 sm:h-10 sm:px-3.5 sm:text-sm"
+            >
+              <span>👥</span>
+              <span>
+                {room
+                  ? `غرفة ${room.code} (${room.players.length}/${MAX_ROOM_PLAYERS})`
+                  : "غرفة أونلاين"}
               </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleMobileControls}
-              title="أزرار التحكم باللمس"
-              className={`cursor-pointer rounded-2xl border-2 px-3 py-2 text-sm font-black shadow transition ${
-                showMobileControls
-                  ? "border-emerald-300 bg-emerald-500 text-white"
-                  : "border-white/70 bg-white/90 text-slate-700 hover:bg-white"
-              }`}
-            >
-              📱
-            </button>
-
-            {showMobileControls && (
-              <button
-                type="button"
-                onClick={() => void requestLandscapeFullscreen()}
-                title="ملء الشاشة بالوضع الأفقي"
-                className="cursor-pointer rounded-2xl border-2 border-amber-300 bg-amber-400/95 px-3 py-2 text-sm font-black text-slate-950 shadow transition hover:bg-amber-300 active:scale-95"
-              >
-                ⛶
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={onToggleMute}
-              title={muted ? "تشغيل الصوت" : "كتم الصوت"}
-              className="cursor-pointer rounded-2xl border-2 border-white/70 bg-white/90 px-3 py-2 text-sm font-black text-slate-700 shadow transition hover:bg-white"
-            >
-              {muted ? "🔈" : "🔊"}
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  room?.mode === "firebase" ? "bg-emerald-300" : "bg-amber-300"
+                }`}
+              />
             </button>
           </div>
+
+          {/* Nearby Voice Peers Badges (anchored cleanly under top-left stack) */}
+          {room && nearbyVoicePeers.length > 0 && (
+            <div dir="rtl" className="flex flex-wrap items-center justify-start gap-1.5 pt-0.5">
+              {nearbyVoicePeers.map((peer) => (
+                <div
+                  key={peer.playerId}
+                  className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-black shadow-sm backdrop-blur-xs ${
+                    peer.audible && !peer.micMuted
+                      ? "border-emerald-300 bg-emerald-950/75 text-emerald-100"
+                      : "border-white/25 bg-slate-900/65 text-slate-200"
+                  }`}
+                >
+                  <span
+                    className="h-2.5 w-2.5 rounded-full"
+                    style={{ backgroundColor: peer.color }}
+                  />
+                  <span>{peer.name}</span>
+                  <span>
+                    {peer.micMuted
+                      ? "🔇 مكتوم"
+                      : peer.audible
+                        ? `🔊 مسموع (${Math.round(peer.gain * 100)}%)`
+                        : "بعيد"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
-        {/* Compact Nearby Voice Peers Indicator (only visible when teammates are nearby in room) */}
-        {room && nearbyVoicePeers.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {nearbyVoicePeers.map((peer) => (
-              <div
-                key={peer.playerId}
-                className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-black shadow-sm backdrop-blur-xs ${
-                  peer.audible && !peer.micMuted
-                    ? "border-emerald-300 bg-emerald-950/75 text-emerald-100"
-                    : "border-white/25 bg-slate-900/65 text-slate-200"
-                }`}
-              >
-                <span
-                  className="h-2.5 w-2.5 rounded-full"
-                  style={{ backgroundColor: peer.color }}
-                />
-                <span>{peer.name}</span>
-                <span>
-                  {peer.micMuted
-                    ? "🔇 مكتوم"
-                    : peer.audible
-                      ? `🔊 مسموع (${Math.round(peer.gain * 100)}%)`
-                      : "بعيد"}
-                </span>
+        {/* === TOP-RIGHT CORNER: Balance Card + Shop Button Stack === */}
+        <div
+          dir="rtl"
+          className="pointer-events-auto flex shrink-0 flex-col items-start gap-1.5"
+        >
+          {/* Balance Card */}
+          <div className="flex items-center gap-2 rounded-2xl border-3 border-amber-400 bg-white/95 px-3.5 py-1.5 shadow-lg sm:gap-2.5 sm:px-4 sm:py-2">
+            <span className="text-xl sm:text-2xl">💰</span>
+            <div>
+              <div className="text-[10px] font-extrabold text-slate-500 sm:text-[11px]">
+                {room ? `رصيد الغرفة #${room.code}` : "الرصيد"}
               </div>
-            ))}
+              <div className="text-lg font-black leading-none text-amber-600 sm:text-xl">
+                {balance} ريال
+              </div>
+            </div>
           </div>
-        )}
+
+          {/* Shop Button directly beneath Balance */}
+          <button
+            type="button"
+            onClick={onOpenShop}
+            className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border-3 border-amber-300 bg-gradient-to-b from-red-500 to-red-600 px-4 py-1.5 text-xs font-black text-white shadow-lg transition hover:brightness-110 active:scale-95 sm:px-5 sm:py-2 sm:text-sm"
+          >
+            <span>🛒</span>
+            <span>المتجر</span>
+            <kbd className="hidden rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
+              B
+            </kbd>
+          </button>
+        </div>
       </div>
 
       {/* === CENTER CROSSHAIR === */}
@@ -394,10 +420,13 @@ export function GameHUD({
       {/* === MULTI-TOUCH LANDSCAPE MOBILE CONTROLS (Independent pointerId tracking) === */}
       {showMobileControls && !uiModalOpen && (
         <div dir="ltr" className="pointer-events-none fixed inset-0 z-20">
-          {/* RIGHT HALF: Independent Camera Look-Drag Pad */}
+          {/* RIGHT HALF: Independent Camera Look-Drag Pad (starts below top-right stack) */}
           <div
-            style={{ touchAction: "none" }}
-            className="pointer-events-auto fixed bottom-0 right-0 top-20 z-20 w-1/2 touch-none select-none"
+            style={{
+              touchAction: "none",
+              top: "calc(7rem + env(safe-area-inset-top))",
+            }}
+            className="pointer-events-auto fixed bottom-0 right-0 z-20 w-1/2 touch-none select-none"
             onPointerDown={(e) => {
               if (lookPointerIdRef.current !== null) return;
               if (e.pointerId === joystickPointerIdRef.current) return;
@@ -441,8 +470,12 @@ export function GameHUD({
 
           {/* LEFT SIDE: Independent Virtual Analog Movement Joystick */}
           <div
-            style={{ touchAction: "none" }}
-            className="pointer-events-auto fixed bottom-5 left-5 z-30 flex h-32 w-32 touch-none select-none items-center justify-center rounded-full border-3 border-white/60 bg-slate-950/45 shadow-xl backdrop-blur-xs"
+            style={{
+              touchAction: "none",
+              bottom: "max(1.25rem, env(safe-area-inset-bottom))",
+              left: "max(1.25rem, env(safe-area-inset-left))",
+            }}
+            className="pointer-events-auto fixed z-30 flex h-32 w-32 touch-none select-none items-center justify-center rounded-full border-3 border-white/60 bg-slate-950/45 shadow-xl backdrop-blur-xs"
             onPointerDown={(e) => {
               if (joystickPointerIdRef.current !== null) return;
               if (e.pointerId === lookPointerIdRef.current) return;
@@ -513,8 +546,12 @@ export function GameHUD({
 
           {/* RIGHT SIDE: Independent Multi-Touch Thumb Action Buttons */}
           <div
-            style={{ touchAction: "none" }}
-            className="pointer-events-auto fixed bottom-5 right-5 z-30 flex touch-none select-none items-end gap-3"
+            style={{
+              touchAction: "none",
+              bottom: "max(1.25rem, env(safe-area-inset-bottom))",
+              right: "max(1.25rem, env(safe-area-inset-right))",
+            }}
+            className="pointer-events-auto fixed z-30 flex touch-none select-none items-end gap-3"
           >
             {heldItem.type !== "none" && (
               <button
