@@ -448,6 +448,26 @@ export function GearItemMesh({
           <mesh geometry={GEAR_GEO.ribbon} material={GEAR_MAT.gold} />
         </group>
       )}
+
+      {itemId === "table_lighting" && (
+        <group position={[0, 0.08, 0]}>
+          <mesh position={[0, 0.04, 0]} geometry={GEAR_GEO.pressColumn} material={GEAR_MAT.darkWheel} castShadow />
+          <mesh position={[0, 0.22, 0]} geometry={GEAR_GEO.pressGrip} material={GEAR_MAT.neon} />
+        </group>
+      )}
+
+      {(itemId === "seating_basic" || itemId === "seating_deluxe") && (
+        <group position={[0, 0.08, 0]}>
+          <mesh position={[0, 0.04, 0]} geometry={GEAR_GEO.boardSlab} material={GEAR_MAT.wicker} castShadow />
+          <mesh
+            position={[0, 0.12, -0.07]}
+            rotation={[Math.PI / 2, 0, 0]}
+            geometry={GEAR_GEO.boardSlab}
+            material={itemId === "seating_deluxe" ? GEAR_MAT.sky : GEAR_MAT.emerald}
+            scale={[0.85, 0.7, 0.55]}
+          />
+        </group>
+      )}
     </group>
   );
 }

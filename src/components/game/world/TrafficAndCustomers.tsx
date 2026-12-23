@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
-import { CUSTOMER_SLOTS } from "@/lib/worldLayout";
+import { CUSTOMER_SLOTS, SEATING_SLOTS } from "@/lib/worldLayout";
 import type { CustomerOrderInfo } from "@/types/game";
 
 interface CarConfig {
@@ -30,7 +30,8 @@ function CartoonCar({ car }: { car: CarConfig }) {
 
   useFrame((_, delta) => {
     if (!ref.current) return;
-    ref.current.position.x += car.dir * car.speed * delta;
+    const dt = Math.min(delta, 0.05);
+    ref.current.position.x += car.dir * car.speed * dt;
     if (car.dir === 1 && ref.current.position.x > 105) {
       ref.current.position.x = -105;
     } else if (car.dir === -1 && ref.current.position.x < -105) {
@@ -226,6 +227,7 @@ function CartoonPersonModel({
   wantsLemonade,
   isAngry,
   leavingAngry,
+  isSeated,
 }: {
   shirtColor: string;
   pantsColor: string;
@@ -236,6 +238,7 @@ function CartoonPersonModel({
   wantsLemonade?: boolean;
   isAngry?: boolean;
   leavingAngry?: boolean;
+  isSeated?: boolean;
 }) {
   const bodyRef = useRef<THREE.Group>(null);
   const leftLegRef = useRef<THREE.Mesh>(null);
@@ -247,8 +250,10 @@ function CartoonPersonModel({
   useFrame((state) => {
     const phase = phaseRef.current;
     const t = state.clock.getElapsedTime();
-    const swing = Math.sin(phase) * (leavingAngry ? 0.8 : 0.48);
-    const bounce = Math.abs(Math.sin(phase)) * (leavingAngry ? 0.09 : 0.05);
+    const swing = isSeated ? 0 : Math.sin(phase) * (leavingAngry ? 0.8 : 0.48);
+    const bounce = isSeated
+      ? -0.22
+      : Math.abs(Math.sin(phase)) * (leavingAngry ? 0.09 : 0.05);
 
     // Nervous shake in last 30% of patience or when storming off
     const shakeAmp = leavingAngry ? 0.045 : isAngry ? 0.035 : 0;
@@ -258,17 +263,27 @@ function CartoonPersonModel({
     if (bodyRef.current) {
       bodyRef.current.position.set(shakeX, bounce, shakeZ);
     }
-    if (leftLegRef.current) leftLegRef.current.rotation.x = swing;
-    if (rightLegRef.current) rightLegRef.current.rotation.x = -swing;
+    if (leftLegRef.current) {
+      leftLegRef.current.rotation.x = isSeated ? -1.42 : swing;
+    }
+    if (rightLegRef.current) {
+      rightLegRef.current.rotation.x = isSeated ? -1.42 : -swing;
+    }
     if (leftArmRef.current) {
-      leftArmRef.current.rotation.x = isAngry || leavingAngry
-        ? -0.9 + Math.sin(t * 16) * 0.45
-        : -swing * 0.8;
+      leftArmRef.current.rotation.x =
+        isAngry || leavingAngry
+          ? -0.9 + Math.sin(t * 16) * 0.45
+          : isSeated
+            ? -0.45
+            : -swing * 0.8;
     }
     if (rightArmRef.current) {
-      rightArmRef.current.rotation.x = isAngry || leavingAngry
-        ? -0.9 - Math.sin(t * 16) * 0.45
-        : swing * 0.8;
+      rightArmRef.current.rotation.x =
+        isAngry || leavingAngry
+          ? -0.9 - Math.sin(t * 16) * 0.45
+          : isSeated
+            ? -0.45
+            : swing * 0.8;
     }
     if (bubbleRef.current) {
       bubbleRef.current.position.y = 2.24 + Math.sin(phase * 1.1) * 0.06;
@@ -377,8 +392,9 @@ function AmbientPedestrian({ person }: { person: StrollerConfig }) {
 
   useFrame((_, delta) => {
     if (!ref.current) return;
-    ref.current.position.x += person.dir * person.speed * delta;
-    phaseRef.current += delta * person.speed * 3.2;
+    const dt = Math.min(delta, 0.05);
+    ref.current.position.x += person.dir * person.speed * dt;
+    phaseRef.current += dt * person.speed * 3.2;
     if (person.dir === 1 && ref.current.position.x > 58) {
       ref.current.position.x = -58;
     } else if (person.dir === -1 && ref.current.position.x < -58) {
@@ -416,13 +432,24 @@ function WaitingCustomerActor({
   onCustomerArrived,
 }: CustomerActorProps) {
   const groupRef = useRef<THREE.Group>(null);
-  const slot = CUSTOMER_SLOTS[customer.slotIndex] ?? CUSTOMER_SLOTS[1];
-  const arrivedNotifiedRef = useRef(false);
-  const phaseRef = useRef(customer.slotIndex * 1.7);
+  const seatSpec =
+    customer.seated &&
+    typeof customer.seatIndex === "number" &&
+    SEATING_SLOTS[customer.seatIndex]
+      ? SEATING_SLOTS[customer.seatIndex]
+      : null;
+  const standingSlot = CUSTOMER_SLOTS[customer.slotIndex] ?? CUSTOMER_SLOTS[0];
+  const targetX = seatSpec ? seatSpec.x : standingSlot.x;
+  const targetY = seatSpec ? seatSpec.y : standingSlot.y;
+  const targetZ = seatSpec ? seatSpec.z : standingSlot.z;
+  const targetFacingY = seatSpec ? seatSpec.facingY : Math.PI;
 
-  // Start customer off to the side on the sidewalk and walk smoothly to their kiosk counter slot
+  const arrivedNotifiedRef = useRef(false);
+  const phaseRef = useRef((customer.slotIndex + (customer.seatIndex ?? 0)) * 1.7);
+
+  // Start customer off to the side on the sidewalk and walk smoothly to their counter or patio chair slot
   const spawnX = useMemo(
-    () => (customer.slotIndex % 2 === 0 ? -12 - customer.slotIndex * 2 : 12 + customer.slotIndex * 2),
+    () => (customer.slotIndex % 2 === 0 ? -12 - (customer.slotIndex % 4) * 2 : 12 + (customer.slotIndex % 4) * 2),
     [customer.slotIndex]
   );
   const leaveDir = customer.slotIndex % 2 === 0 ? -1 : 1;
@@ -430,47 +457,49 @@ function WaitingCustomerActor({
   useEffect(() => {
     arrivedNotifiedRef.current = false;
     if (groupRef.current) {
-      groupRef.current.position.set(spawnX, slot.y, 4.0);
+      groupRef.current.position.set(spawnX, targetY, 4.1);
     }
-  }, [customer.id, spawnX, slot.y]);
+  }, [customer.id, spawnX, targetY]);
 
   const isLeavingAngry = customer.status === "leaving_angry";
-  const isAngry = customer.arrived && customer.patience <= 0.3;
+  const patienceRatio = Math.max(0, Math.min(1, customer.patience / 100));
+  const isAngry = customer.arrived && customer.patience <= 30;
+  const isActuallySeated = Boolean(seatSpec && customer.arrived && !isLeavingAngry);
 
   useFrame((_, delta) => {
     if (!groupRef.current) return;
+    const dt = Math.min(delta, 0.05);
     const pos = groupRef.current.position;
 
     if (isLeavingAngry) {
-      // Storm off angrily along the sidewalk
-      const targetZ = 4.2;
-      const dz = targetZ - pos.z;
+      // Storm off angrily along the sidewalk (pays 0 SAR)
+      const targetLeaveZ = 4.25;
+      const dz = targetLeaveZ - pos.z;
       const vx = leaveDir * 4.6;
       const vz = Math.abs(dz) > 0.1 ? Math.sign(dz) * 3.0 : 0;
-      pos.x += vx * delta;
-      pos.z += vz * delta;
+      pos.x += vx * dt;
+      pos.z += vz * dt;
       groupRef.current.rotation.y = Math.atan2(vx, vz);
-      phaseRef.current += delta * 14;
+      phaseRef.current += dt * 14;
       return;
     }
 
-    const dx = slot.x - pos.x;
-    const dz = slot.z - pos.z;
+    const dx = targetX - pos.x;
+    const dz = targetZ - pos.z;
     const dist = Math.hypot(dx, dz);
 
     if (dist > 0.08) {
       const speed = 3.6;
-      const step = Math.min(dist, speed * delta);
+      const step = Math.min(dist, speed * dt);
       pos.x += (dx / dist) * step;
       pos.z += (dz / dist) * step;
       groupRef.current.rotation.y = Math.atan2(dx, dz);
-      phaseRef.current += delta * 9;
+      phaseRef.current += dt * 9;
     } else {
-      pos.x = slot.x;
-      pos.z = slot.z;
-      // Face -Z directly toward the kiosk counter & player
-      groupRef.current.rotation.y = Math.PI;
-      phaseRef.current += delta * (isAngry ? 7.5 : 2.4);
+      pos.x = targetX;
+      pos.z = targetZ;
+      groupRef.current.rotation.y = targetFacingY;
+      phaseRef.current += dt * (isAngry ? 7.5 : 2.4);
       if (!arrivedNotifiedRef.current) {
         arrivedNotifiedRef.current = true;
         onCustomerArrived(customer.id);
@@ -479,7 +508,7 @@ function WaitingCustomerActor({
   });
 
   return (
-    <group ref={groupRef} position={[spawnX, slot.y, 4.0]}>
+    <group ref={groupRef} position={[spawnX, targetY, 4.1]}>
       <CartoonPersonModel
         shirtColor={customer.shirtColor}
         pantsColor="#1e3a8a"
@@ -490,12 +519,13 @@ function WaitingCustomerActor({
         wantsLemonade
         isAngry={isAngry}
         leavingAngry={isLeavingAngry}
+        isSeated={isActuallySeated}
       />
 
-      {/* Patience timer bar & anger '!' indicator above head once arrived */}
+      {/* Patience timer bar (100 -> 0: green -> yellow -> red) & anger '!' indicator above head once arrived */}
       {(customer.arrived || isLeavingAngry) && (
         <CustomerPatienceHUD
-          patience={customer.patience}
+          patience={patienceRatio}
           isAngry={isAngry}
           leavingAngry={isLeavingAngry}
         />

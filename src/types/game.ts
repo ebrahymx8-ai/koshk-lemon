@@ -26,6 +26,10 @@ export type ShopItemId =
   | "lemonade_pail"
   | "barrel_cart"
   | "gravity_pipe"
+  // Paid Kiosk Table Lighting & Customer Seating (all start owned: false)
+  | "table_lighting"
+  | "seating_basic"
+  | "seating_deluxe"
   // Juice add-ons
   | "addon_ice"
   | "addon_mint"
@@ -54,6 +58,8 @@ export interface ShopItem {
 
 export type BranchId = "al_awali" | "al_aziziyah" | "batha_quraish";
 
+export type DayPhase = "day" | "sunset" | "night";
+
 export interface BranchDefinition {
   id: BranchId;
   name: string;
@@ -62,6 +68,7 @@ export interface BranchDefinition {
   priceMultiplier: number;
   customerRate: number;
   maxQueueSize: number;
+  maxActiveCustomers: number;
   openCost: number;
   baseUpgradeCost: number;
   workerCost: number;
@@ -215,6 +222,10 @@ export interface RoomState {
   processedTxIds?: string[];
   activeBranchId: BranchId;
   carrierEnabled?: boolean;
+  timeOfDay: DayPhase;
+  tableLightingOwned: boolean;
+  seatingOwned: boolean;
+  seatingLevel: number;
   sharedBalance: number;
   cupsServed: number;
   lemonPileCount: number;
@@ -249,6 +260,10 @@ export interface LocalSaveSnapshot {
   kioskLevel: number;
   activeBranchId: BranchId;
   branches: BranchesMap;
+  tableLightingOwned?: boolean;
+  seatingOwned?: boolean;
+  seatingLevel?: number;
+  timeOfDay?: DayPhase;
   roundStartedAt?: number;
   lastRoundSummary?: RoundSummary | null;
 }
@@ -264,7 +279,9 @@ export interface CustomerOrderInfo {
   name: string;
   shirtColor: string;
   slotIndex: number;
-  patience: number; // 0..1
+  seatIndex?: number | null;
+  seated?: boolean;
+  patience: number; // 0..100
   maxPatienceSec: number;
   arrived: boolean;
   status: "waiting" | "leaving_angry";

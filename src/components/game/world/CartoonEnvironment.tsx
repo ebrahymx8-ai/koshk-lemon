@@ -509,12 +509,6 @@ export function CartoonEnvironment() {
         </group>
       ))}
 
-      {/* Bright Cartoon Sun */}
-      <mesh position={[55, 56, 75]}>
-        <sphereGeometry args={[8.5, 20, 20]} />
-        <meshBasicMaterial color="#fde047" />
-      </mesh>
-
       {/* Drifting Cartoon Clouds */}
       <group ref={cloudsRef}>
         {CLOUDS.map((c, idx) => (

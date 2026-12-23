@@ -13,12 +13,14 @@ import {
   INITIAL_LEMON_PILE,
   MAX_ROOM_PLAYERS,
   createInitialBranches,
+  getSeatingLevel,
   normalizeActiveBranchId,
 } from "@/lib/shopCatalog";
 import type {
   BranchId,
   BranchesMap,
   CarrierWorkerSyncPayload,
+  DayPhase,
   HeldItem,
   LocalSaveSnapshot,
   PurchasedGearMap,
@@ -228,6 +230,11 @@ function releaseGearHeldBy(
   return changed ? next : gear;
 }
 
+export function normalizeDayPhase(value: unknown): DayPhase {
+  if (value === "sunset" || value === "night") return value;
+  return "day";
+}
+
 export function readLocalSave(): LocalSaveSnapshot | null {
   if (typeof window === "undefined") return null;
   try {
@@ -237,6 +244,7 @@ export function readLocalSave(): LocalSaveSnapshot | null {
       const ownedUpgrades = Array.isArray(parsed.ownedUpgrades)
         ? parsed.ownedUpgrades
         : [];
+      const seatingLevel = getSeatingLevel(ownedUpgrades);
       return {
         balance: typeof parsed.balance === "number" ? Math.max(0, parsed.balance) : 0,
         cupsServed:
@@ -253,6 +261,10 @@ export function readLocalSave(): LocalSaveSnapshot | null {
             : 1,
         activeBranchId: normalizeActiveBranchId(parsed.activeBranchId),
         branches: normalizeBranches(parsed.branches as Record<string, unknown>),
+        tableLightingOwned: ownedUpgrades.includes("table_lighting"),
+        seatingOwned: seatingLevel > 0,
+        seatingLevel,
+        timeOfDay: normalizeDayPhase(parsed.timeOfDay),
         roundStartedAt:
           typeof parsed.roundStartedAt === "number" ? parsed.roundStartedAt : undefined,
         lastRoundSummary: parsed.lastRoundSummary ?? null,
@@ -311,6 +323,11 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
   const hostId = raw.hostId || players[0]?.id || "";
   const ownedUpgrades = Array.isArray(raw.ownedUpgrades) ? raw.ownedUpgrades : [];
   const playerIds = new Set(players.map((p) => p.id));
+  const derivedSeatingLevel = getSeatingLevel(ownedUpgrades);
+  const tableLightingOwned =
+    Boolean(raw.tableLightingOwned) && ownedUpgrades.includes("table_lighting");
+  const seatingOwned =
+    Boolean(raw.seatingOwned || derivedSeatingLevel > 0) && derivedSeatingLevel > 0;
   return {
     code: raw.code ?? "0000",
     mode: raw.mode === "firebase" ? "firebase" : "local",
@@ -321,6 +338,10 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
     processedTxIds: Array.isArray(raw.processedTxIds) ? raw.processedTxIds.slice(-80) : [],
     activeBranchId: normalizeActiveBranchId(raw.activeBranchId),
     carrierEnabled: Boolean(raw.carrierEnabled),
+    timeOfDay: normalizeDayPhase(raw.timeOfDay),
+    tableLightingOwned,
+    seatingOwned,
+    seatingLevel: seatingOwned ? derivedSeatingLevel : 0,
     sharedBalance: typeof raw.sharedBalance === "number" ? raw.sharedBalance : 0,
     cupsServed: typeof raw.cupsServed === "number" ? raw.cupsServed : 0,
     lemonPileCount:
@@ -384,6 +405,7 @@ export async function createRoom(
     kioskLevel: number;
     activeBranchId: BranchId;
     carrierEnabled?: boolean;
+    timeOfDay?: DayPhase;
     branches: BranchesMap;
   }
 ): Promise<RoomActionResult> {
@@ -400,6 +422,7 @@ export async function createRoom(
   };
 
   const seedOwned = seedState?.ownedUpgrades ?? [];
+  const seedSeatingLevel = getSeatingLevel(seedOwned);
   const initialRoom: RoomState = {
     code,
     mode: isFirebaseConfigured ? "firebase" : "local",
@@ -409,6 +432,10 @@ export async function createRoom(
     processedTxIds: [],
     activeBranchId: normalizeActiveBranchId(seedState?.activeBranchId),
     carrierEnabled: Boolean(seedState?.carrierEnabled),
+    timeOfDay: normalizeDayPhase(seedState?.timeOfDay),
+    tableLightingOwned: seedOwned.includes("table_lighting"),
+    seatingOwned: seedSeatingLevel > 0,
+    seatingLevel: seedSeatingLevel,
     sharedBalance: seedState?.balance ?? 0,
     cupsServed: seedState?.cupsServed ?? 0,
     lemonPileCount: seedState?.lemonPileCount ?? INITIAL_LEMON_PILE,
@@ -537,6 +564,10 @@ export async function joinRoom(
       kickedPlayerIds: [],
       processedTxIds: [],
       activeBranchId: DEFAULT_ACTIVE_BRANCH_ID,
+      timeOfDay: "day",
+      tableLightingOwned: false,
+      seatingOwned: false,
+      seatingLevel: 0,
       sharedBalance: 0,
       cupsServed: 0,
       lemonPileCount: INITIAL_LEMON_PILE,
@@ -998,6 +1029,7 @@ export async function applyRoomEconomyTransaction(
         })
       : current.purchasedGear;
 
+    const nextSeatingLevel = getSeatingLevel(mergedUpgrades);
     return {
       ...current,
       sharedBalance: Math.max(0, Math.round(rawNextBalance)),
@@ -1008,6 +1040,9 @@ export async function applyRoomEconomyTransaction(
           : current.lemonPileCount,
       ownedUpgrades: mergedUpgrades,
       purchasedGear: mergedGear,
+      tableLightingOwned: mergedUpgrades.includes("table_lighting"),
+      seatingOwned: nextSeatingLevel > 0,
+      seatingLevel: nextSeatingLevel,
       kioskLevel:
         typeof txInput.kioskLevel === "number"
           ? Math.max(current.kioskLevel, txInput.kioskLevel)
@@ -1062,6 +1097,7 @@ export async function syncRoomProgress(
       | "kioskLevel"
       | "activeBranchId"
       | "carrierEnabled"
+      | "timeOfDay"
       | "branches"
     >
   >

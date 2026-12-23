@@ -13,6 +13,7 @@ import {
 import { requestLandscapeFullscreen } from "@/components/ui/MobileLandscapeGuard";
 import type {
   BranchId,
+  DayPhase,
   FloatingToast,
   HeldItem,
   InteractTarget,
@@ -31,6 +32,9 @@ interface GameHUDProps {
   maxPitcherMl: number;
   kioskLevel: number;
   activeBranchId: BranchId;
+  timeOfDay: DayPhase;
+  activeCustomersCount: number;
+  maxActiveCustomers: number;
   cupSellPrice: number;
   openBranchesCount: number;
   heldItem: HeldItem;
@@ -130,6 +134,9 @@ export function GameHUD({
   maxPitcherMl,
   kioskLevel,
   activeBranchId,
+  timeOfDay,
+  activeCustomersCount,
+  maxActiveCustomers,
   cupSellPrice,
   openBranchesCount,
   heldItem,
@@ -361,6 +368,16 @@ export function GameHUD({
               </span>
               <span>⛺ كشك {kioskLevel}</span>
               <span>🥤 مباع: {cupsServed}</span>
+              <span>
+                👥 الزبائن: {activeCustomersCount}/{maxActiveCustomers}
+              </span>
+              <span>
+                {timeOfDay === "day"
+                  ? "☀️ النهار"
+                  : timeOfDay === "sunset"
+                    ? "🌇 العصر"
+                    : "🌙 الليل"}
+              </span>
               {openBranchesCount > 0 && (
                 <span className="text-emerald-700">
                   🗺️ الفروع: {openBranchesCount}

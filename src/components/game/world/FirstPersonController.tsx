@@ -8,6 +8,7 @@ import type { PointerLockControls as PointerLockControlsImpl } from "three-stdli
 import {
   CUSTOMER_SLOTS,
   PLAYER_SPAWN,
+  SEATING_SLOTS,
   STATION_POSITIONS,
   WORLD_BOUNDS,
   WORLD_OBSTACLES,
@@ -488,18 +489,21 @@ export function FirstPersonController({
     for (let i = 0; i < customers.length; i++) {
       const c = customers[i];
       if (c.status !== "waiting") continue;
-      const slot = CUSTOMER_SLOTS[c.slotIndex] ?? CUSTOMER_SLOTS[1];
+      const targetPos =
+        c.seated && typeof c.seatIndex === "number" && SEATING_SLOTS[c.seatIndex]
+          ? SEATING_SLOTS[c.seatIndex]
+          : (CUSTOMER_SLOTS[c.slotIndex] ?? CUSTOMER_SLOTS[0]);
       toTarget.current.set(
-        slot.x - cam.position.x,
-        1.35 - cam.position.y,
-        slot.z - cam.position.z
+        targetPos.x - cam.position.x,
+        (c.seated ? 1.15 : 1.35) - cam.position.y,
+        targetPos.z - cam.position.z
       );
       const dist = toTarget.current.length();
-      if (dist > 4.5 || dist < 0.1) continue;
+      if (dist > 5.5 || dist < 0.1) continue;
       toTarget.current.divideScalar(dist);
       const dot = camDir.current.dot(toTarget.current);
       if (dot < 0.86) continue;
-      const score = dot * 3 - dist * 0.25;
+      const score = dot * 3 - dist * 0.22;
       if (score > bestScore) {
         bestScore = score;
         bestStation = "customer";

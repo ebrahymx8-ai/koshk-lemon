@@ -168,6 +168,36 @@ export const SHOP_ITEMS: ShopItem[] = [
     effectLabel: "سعة +1200 مل • توزيع فوري",
   },
   {
+    id: "table_lighting",
+    category: "marketing",
+    name: "إضاءة طاولة الأغراض",
+    description: "مصابيح علوية دافئة فوق طاولة الأغراض تنير أدواتك بوضوح في العصر والليل.",
+    price: 80,
+    icon: "💡",
+    accent: "#facc15",
+    effectLabel: "إنارة دافئة لطاولة الأغراض",
+  },
+  {
+    id: "seating_basic",
+    category: "marketing",
+    name: "جلسات الزبائن (مستوى 1)",
+    description: "طاولة وكراسي مريحة بجانب الكشك يجلس عليها 3 زبائن فتبطئ نفاد صبرهم بنسبة 45%.",
+    price: 140,
+    icon: "🪑",
+    accent: "#10b981",
+    effectLabel: "3 مقاعد • صبر أبطأ 45%",
+  },
+  {
+    id: "seating_deluxe",
+    category: "marketing",
+    name: "جلسات الزبائن الفاخرة (مستوى 2)",
+    description: "توسيع الجلسات إلى 6 مقاعد بمظلات مضيئة فتبطئ نفاد صبر الجالسين بنسبة 58%!",
+    price: 320,
+    icon: "⛱️",
+    accent: "#0ea5e9",
+    effectLabel: "6 مقاعد • صبر أبطأ 58%",
+  },
+  {
     id: "cutting_board",
     category: "prep",
     name: "لوح تقطيع خشبي مطوّر",
@@ -655,5 +685,17 @@ export function getCustomerSpawnIntervalMs(
 export function getBranchMaxQueueSize(
   activeBranchId: BranchId = DEFAULT_ACTIVE_BRANCH_ID
 ): number {
-  return getBranchDef(activeBranchId).maxQueueSize;
+  return getBranchDef(activeBranchId).maxActiveCustomers;
+}
+
+export function getSeatingLevel(owned: ShopItemId[]): number {
+  if (owned.includes("seating_deluxe")) return 2;
+  if (owned.includes("seating_basic")) return 1;
+  return 0;
+}
+
+export function getAvailableSeatCount(seatingLevel: number): number {
+  if (seatingLevel >= 2) return 6;
+  if (seatingLevel >= 1) return 3;
+  return 0;
 }

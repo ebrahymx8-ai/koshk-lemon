@@ -1,11 +1,13 @@
 "use client";
 
 import { Canvas } from "@react-three/fiber";
+import { DayNightAtmosphere } from "@/components/game/world/DayNightAtmosphere";
 import { CartoonEnvironment } from "@/components/game/world/CartoonEnvironment";
 import { LemonadeKiosk } from "@/components/game/world/LemonadeKiosk";
 import { LemonCarrierWorker } from "@/components/game/world/LemonCarrierWorker";
 import { ShopBarnWarehouse } from "@/components/game/world/ShopBarnWarehouse";
 import { GearTable } from "@/components/game/world/GearTable";
+import { CustomerSeatingArea } from "@/components/game/world/CustomerSeatingArea";
 import { TrafficAndCustomers } from "@/components/game/world/TrafficAndCustomers";
 import { DroppedItems } from "@/components/game/world/DroppedItems";
 import { BranchKiosks } from "@/components/game/world/BranchKiosks";
@@ -21,6 +23,7 @@ import type {
   BranchesMap,
   CarrierWorkerSyncPayload,
   CustomerOrderInfo,
+  DayPhase,
   DroppedItem,
   HeldItem,
   MobileInputState,
@@ -42,6 +45,9 @@ interface GameSceneProps {
   ownedUpgrades: ShopItemId[];
   purchasedGear: PurchasedGearMap;
   equippedGearId: ShopItemId | null;
+  tableLightingOwned: boolean;
+  seatingLevel: number;
+  timeOfDay: DayPhase;
   branches: BranchesMap;
   carrierEnabled: boolean;
   roundEnded: boolean;
@@ -86,6 +92,9 @@ export function GameScene({
   ownedUpgrades,
   purchasedGear,
   equippedGearId,
+  tableLightingOwned,
+  seatingLevel,
+  timeOfDay,
   branches,
   carrierEnabled,
   roundEnded,
@@ -125,27 +134,8 @@ export function GameScene({
         dpr={[1, 1.5]}
         camera={{ fov: 68, near: 0.1, far: 260, position: [0, 1.68, -0.65] }}
       >
-        {/* High-saturation sunny cartoon sky */}
-        <color attach="background" args={["#52c8ff"]} />
-        <fog attach="fog" args={["#7ed8ff", 78, 185]} />
-
-        {/* Bright sunny cartoon lighting */}
-        <hemisphereLight args={["#ffffff", "#4ade80", 1.05]} />
-        <directionalLight
-          position={[32, 46, 28]}
-          intensity={1.75}
-          color="#fffbeb"
-          castShadow
-          shadow-mapSize-width={1024}
-          shadow-mapSize-height={1024}
-          shadow-camera-left={-36}
-          shadow-camera-right={36}
-          shadow-camera-top={36}
-          shadow-camera-bottom={-36}
-          shadow-camera-near={4}
-          shadow-camera-far={130}
-        />
-        <directionalLight position={[-24, 18, -20]} intensity={0.45} color="#bae6fd" />
+        {/* Dynamic Day / Sunset / Night sky, fog, sun/moon, stars & shadows */}
+        <DayNightAtmosphere timeOfDay={timeOfDay} />
 
         {/* 3D Cartoon World */}
         <CartoonEnvironment />
@@ -179,14 +169,19 @@ export function GameScene({
         {/* Distant Large Wooden Cow-Barn Shop Warehouse with decorative wall racks */}
         <ShopBarnWarehouse highlighted={aimHit?.station === "shop_corner"} />
 
-        {/* Kiosk Gear Table right beside the kiosk displaying all purchased items for Pick Up & Place */}
+        {/* Kiosk Gear Table right beside the kiosk displaying all purchased items & paid table lighting */}
         <GearTable
           purchasedGear={purchasedGear}
+          tableLightingOwned={tableLightingOwned}
+          timeOfDay={timeOfDay}
           highlightedTable={aimHit?.station === "gear_table"}
           highlightedItemId={
             aimHit?.station === "gear_table_item" ? (aimHit.gearItemId ?? null) : null
           }
         />
+
+        {/* Paid Customer Patio Seating Area (strictly hidden until purchased) */}
+        <CustomerSeatingArea seatingLevel={seatingLevel} timeOfDay={timeOfDay} />
 
         {/* Unlocked 3D Branch Kiosks along the street & neighborhood */}
         <BranchKiosks branches={branches} />

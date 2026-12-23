@@ -53,11 +53,42 @@ export function getGearTableSlotWorldPos(slotIndex: number): [number, number, nu
   ];
 }
 
+// 9 non-overlapping standing customer slots distributed neatly around the kiosk front & queue
 export const CUSTOMER_SLOTS: Vec3[] = [
-  { x: -1.4, y: 0.14, z: 2.55 },
-  { x: -0.47, y: 0.14, z: 2.55 },
-  { x: 0.47, y: 0.14, z: 2.55 },
-  { x: 1.4, y: 0.14, z: 2.55 },
+  { x: -1.65, y: 0.14, z: 2.48 },
+  { x: -0.55, y: 0.14, z: 2.48 },
+  { x: 0.55, y: 0.14, z: 2.48 },
+  { x: 1.65, y: 0.14, z: 2.48 },
+  { x: -1.65, y: 0.14, z: 3.55 },
+  { x: -0.55, y: 0.14, z: 3.55 },
+  { x: 0.55, y: 0.14, z: 3.55 },
+  { x: 1.65, y: 0.14, z: 3.55 },
+  { x: -2.68, y: 0.14, z: 2.48 },
+];
+
+export interface SeatSlotSpec {
+  x: number;
+  y: number;
+  z: number;
+  facingY: number;
+  tableIndex: number;
+}
+
+// Paid customer patio tables (Level 1 unlocks table 0 -> 3 seats; Level 2 unlocks table 1 -> 6 seats)
+export const SEATING_TABLES: Vec3[] = [
+  { x: -5.4, y: 0, z: 1.45 },
+  { x: 7.55, y: 0, z: 1.45 },
+];
+
+export const SEATING_SLOTS: SeatSlotSpec[] = [
+  // Table 0 (Left patio — Level 1)
+  { x: -5.4, y: 0.14, z: 2.32, facingY: Math.PI, tableIndex: 0 },
+  { x: -6.28, y: 0.14, z: 1.45, facingY: Math.PI / 2, tableIndex: 0 },
+  { x: -4.52, y: 0.14, z: 1.45, facingY: -Math.PI / 2, tableIndex: 0 },
+  // Table 1 (Right patio — Level 2)
+  { x: 7.55, y: 0.14, z: 2.32, facingY: Math.PI, tableIndex: 1 },
+  { x: 6.67, y: 0.14, z: 1.45, facingY: Math.PI / 2, tableIndex: 1 },
+  { x: 8.43, y: 0.14, z: 1.45, facingY: -Math.PI / 2, tableIndex: 1 },
 ];
 
 export interface ObstacleBox {

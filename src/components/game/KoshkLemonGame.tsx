@@ -9,6 +9,7 @@ import {
   MAX_BRANCH_LEVEL,
   MAX_KIOSK_LEVEL,
   createInitialBranches,
+  getAvailableSeatCount,
   getBranchDef,
   getBranchMaxQueueSize,
   getBranchUpgradeCost,
@@ -22,6 +23,7 @@ import {
   getKioskLevelDef,
   getMaxPitcherJuiceMl,
   getPlayerMoveSpeed,
+  getSeatingLevel,
   getShopItem,
 } from "@/lib/shopCatalog";
 import {
@@ -76,6 +78,7 @@ import type {
   BranchesMap,
   CarrierWorkerSyncPayload,
   CustomerOrderInfo,
+  DayPhase,
   DroppedItem,
   FloatingToast,
   HeldItem,
@@ -129,7 +132,9 @@ const INITIAL_CUSTOMERS: CustomerOrderInfo[] = [
     name: "سعد",
     shirtColor: "#ef4444",
     slotIndex: 1,
-    patience: 1,
+    seatIndex: null,
+    seated: false,
+    patience: 100,
     maxPatienceSec: 42,
     arrived: false,
     status: "waiting",
@@ -139,8 +144,10 @@ const INITIAL_CUSTOMERS: CustomerOrderInfo[] = [
     id: "cust-2",
     name: "نورة",
     shirtColor: "#ec4899",
-    slotIndex: 0,
-    patience: 1,
+    slotIndex: 2,
+    seatIndex: null,
+    seated: false,
+    patience: 100,
     maxPatienceSec: 45,
     arrived: false,
     status: "waiting",
@@ -168,6 +175,7 @@ export function KoshkLemonGame() {
   const [purchasedGear, setPurchasedGear] = useState<PurchasedGearMap>({});
   const [kioskLevel, setKioskLevel] = useState<number>(1);
   const [carrierEnabled, setCarrierEnabled] = useState<boolean>(false);
+  const [timeOfDay, setTimeOfDay] = useState<DayPhase>("day");
   const [activeBranchId, setActiveBranchId] = useState<BranchId>(
     DEFAULT_ACTIVE_BRANCH_ID
   );
@@ -295,6 +303,9 @@ export function KoshkLemonGame() {
         }
         setKioskLevel(saved.kioskLevel);
         setActiveBranchId(saved.activeBranchId);
+        if (saved.timeOfDay) {
+          setTimeOfDay(saved.timeOfDay);
+        }
         setBranches(saved.branches);
         roundStartedAtRef.current = saved.roundStartedAt ?? Date.now();
         if (saved.lemonPileCount <= 0 && saved.lastRoundSummary) {
@@ -322,6 +333,10 @@ export function KoshkLemonGame() {
       kioskLevel,
       activeBranchId,
       branches,
+      tableLightingOwned: ownedUpgrades.includes("table_lighting"),
+      seatingOwned: getSeatingLevel(ownedUpgrades) > 0,
+      seatingLevel: getSeatingLevel(ownedUpgrades),
+      timeOfDay,
       roundStartedAt: roundStartedAtRef.current || Date.now(),
       lastRoundSummary: roundSummary,
     });
@@ -334,6 +349,7 @@ export function KoshkLemonGame() {
     kioskLevel,
     activeBranchId,
     branches,
+    timeOfDay,
     roundSummary,
   ]);
 
@@ -433,6 +449,7 @@ export function KoshkLemonGame() {
       setKioskLevel(updated.kioskLevel);
       setActiveBranchId(updated.activeBranchId);
       setCarrierEnabled(Boolean(updated.carrierEnabled));
+      setTimeOfDay(updated.timeOfDay);
       setBranches(updated.branches);
     });
     return unsubscribe;
@@ -765,6 +782,7 @@ export function KoshkLemonGame() {
           | "kioskLevel"
           | "activeBranchId"
           | "carrierEnabled"
+          | "timeOfDay"
           | "branches"
         >
       >
@@ -852,6 +870,19 @@ export function KoshkLemonGame() {
     () => Object.values(branches).filter((b) => b.unlocked).length,
     [branches]
   );
+  // Strictly false / 0 by default until genuinely purchased via real balance
+  const tableLightingOwned = useMemo(
+    () => ownedUpgrades.includes("table_lighting"),
+    [ownedUpgrades]
+  );
+  const seatingLevel = useMemo(
+    () => getSeatingLevel(ownedUpgrades),
+    [ownedUpgrades]
+  );
+  const availableSeatCount = useMemo(
+    () => getAvailableSeatCount(seatingLevel),
+    [seatingLevel]
+  );
 
   const handleCustomerArrived = useCallback((customerId: string) => {
     setCustomers((prev) =>
@@ -897,26 +928,46 @@ export function KoshkLemonGame() {
     muted,
   ]);
 
-  // Periodically ensure customers are lined up according to the active district's density & queue cap
+  // Periodically ensure customers arrive up to the active district's maxActiveCustomers (no mesh overlap + paid patio seating)
   useEffect(() => {
     if (roundEnded) return;
     const interval = window.setInterval(() => {
       setCustomers((prev) => {
         if (prev.length >= maxQueueSize) return prev;
+
+        // If paid customer seating is owned and has free chairs, seat incoming customers after first 2 at counter
+        const usedSeats = new Set(
+          prev
+            .filter((c) => c.seated && typeof c.seatIndex === "number")
+            .map((c) => c.seatIndex as number)
+        );
+        let assignedSeat: number | null = null;
+        if (availableSeatCount > 0 && prev.length >= 2) {
+          for (let s = 0; s < availableSeatCount; s++) {
+            if (!usedSeats.has(s)) {
+              assignedSeat = s;
+              break;
+            }
+          }
+        }
+
         const usedSlots = new Set(prev.map((c) => c.slotIndex));
-        const freeSlot = [1, 2, 0, 3].find((s) => !usedSlots.has(s));
-        if (freeSlot === undefined) return prev;
+        const freeSlot = [1, 2, 0, 3, 5, 6, 4, 7, 8].find((s) => !usedSlots.has(s));
+        if (freeSlot === undefined && assignedSeat === null) return prev;
+
         const seq = customerSeqRef.current++;
         const template = CUSTOMER_PALETTE[seq % CUSTOMER_PALETTE.length];
-        const patienceSec = 38 + (seq % 7) + patienceBonusSec;
+        const patienceSec = 36 + (seq % 8) + patienceBonusSec;
         return [
           ...prev,
           {
             id: `cust-${seq}`,
             name: template.name,
             shirtColor: template.color,
-            slotIndex: freeSlot,
-            patience: 1,
+            slotIndex: freeSlot ?? seq % 9,
+            seatIndex: assignedSeat,
+            seated: assignedSeat !== null,
+            patience: 100,
             maxPatienceSec: patienceSec,
             arrived: false,
             status: "waiting",
@@ -926,20 +977,27 @@ export function KoshkLemonGame() {
       });
     }, customerSpawnMs);
     return () => window.clearInterval(interval);
-  }, [customerSpawnMs, maxQueueSize, patienceBonusSec, roundEnded]);
+  }, [customerSpawnMs, maxQueueSize, availableSeatCount, patienceBonusSec, roundEnded]);
 
-  // Customer patience countdown: pure state transition once arrived (frozen on round end)
+  // Customer patience countdown (100 -> 0): faster drain when out of juice, slower when seated on paid seating
   useEffect(() => {
     if (shopOpen || workshopOpen || roomModalOpen || portraitBlocked || roundEnded) return;
     const tickMs = 200;
     const timer = window.setInterval(() => {
+      const outOfJuice = prepRef.current.pitcherJuiceMl < CUP_JUICE_COST_ML;
       setCustomers((prev) => {
         let changed = false;
         const next = prev.map((c) => {
           if (c.status !== "waiting" || !c.arrived) return c;
           changed = true;
-          const drain = tickMs / 1000 / c.maxPatienceSec;
-          const nextPatience = Math.max(0, c.patience - drain);
+          const baseDrain = (tickMs / 1000) * (100 / c.maxPatienceSec);
+          const outOfJuiceMult = outOfJuice ? 1.45 : 1.0;
+          const seatedMult =
+            c.seated && seatingLevel > 0 ? (seatingLevel >= 2 ? 0.42 : 0.55) : 1.0;
+          const nextPatience = Math.max(
+            0,
+            c.patience - baseDrain * outOfJuiceMult * seatedMult
+          );
           if (nextPatience <= 0) {
             return { ...c, patience: 0, status: "leaving_angry" as const };
           }
@@ -950,7 +1008,7 @@ export function KoshkLemonGame() {
     }, tickMs);
 
     return () => window.clearInterval(timer);
-  }, [shopOpen, workshopOpen, roomModalOpen, portraitBlocked, roundEnded]);
+  }, [shopOpen, workshopOpen, roomModalOpen, portraitBlocked, roundEnded, seatingLevel]);
 
   // Handle angry customer side effects (annoyed sound, toast, and despawn after storm-off)
   const handledAngryIdsRef = useRef<Set<string>>(new Set());
@@ -971,6 +1029,28 @@ export function KoshkLemonGame() {
 
   // Staff automation (solo or Host ONLY; gatherer is now the slow physical LemonCarrierWorker, NEVER cuts/squeezes/adds money!)
   const isHostOrSolo = !room || room.hostId === localPlayerId;
+
+  // Day -> Sunset -> Night atmospheric cycle (driven by Solo or Room Host and synced across Firestore room)
+  useEffect(() => {
+    if (roundEnded || !isHostOrSolo) return;
+    const order: DayPhase[] = ["day", "sunset", "night"];
+    const timer = window.setInterval(() => {
+      setTimeOfDay((prev) => {
+        const next = order[(order.indexOf(prev) + 1) % order.length];
+        syncIfInRoom({ timeOfDay: next });
+        pushToast(
+          next === "sunset"
+            ? "🌇 حلّ وقت العصر — إضاءة دافئة وظلال طويلة"
+            : next === "night"
+              ? "🌙 حلّ الليل — سماء هادئة وإضاءة مسائية"
+              : "☀️ أشرق النهار من جديد!",
+          "info"
+        );
+        return next;
+      });
+    }, 55000);
+    return () => window.clearInterval(timer);
+  }, [isHostOrSolo, roundEnded, syncIfInRoom, pushToast]);
 
   // Sync Lemon Carrier Worker position & phase across online room (pure ref updates; zero setState in useFrame)
   useEffect(() => {
@@ -1351,7 +1431,7 @@ export function KoshkLemonGame() {
         const cust = customers.find((c) => c.id === aimHit.customerId);
         if (!cust || cust.status !== "waiting") return null;
         const custName = cust.name;
-        const isImpatient = cust.arrived && cust.patience <= 0.3;
+        const isImpatient = cust.arrived && cust.patience <= 30;
         if (heldItem.type === "lemonade_cup" && heldItem.count > 0) {
           return {
             station: "customer",
@@ -1888,6 +1968,7 @@ export function KoshkLemonGame() {
     setPurchasedGear({});
     setKioskLevel(1);
     setCarrierEnabled(false);
+    setTimeOfDay("day");
     setActiveBranchId(DEFAULT_ACTIVE_BRANCH_ID);
     setBranches(freshBranches);
     setHeldItem({ type: "none", count: 0 });
@@ -1912,6 +1993,7 @@ export function KoshkLemonGame() {
       purchasedGear: {},
       kioskLevel: 1,
       carrierEnabled: false,
+      timeOfDay: "day",
       activeBranchId: DEFAULT_ACTIVE_BRANCH_ID,
       branches: freshBranches,
     });
@@ -1931,6 +2013,7 @@ export function KoshkLemonGame() {
       kioskLevel,
       activeBranchId,
       carrierEnabled,
+      timeOfDay,
       branches,
     });
     if (res.ok && res.room) {
@@ -1948,6 +2031,7 @@ export function KoshkLemonGame() {
     kioskLevel,
     activeBranchId,
     carrierEnabled,
+    timeOfDay,
     branches,
     pushToast,
   ]);
@@ -1969,6 +2053,7 @@ export function KoshkLemonGame() {
       setKioskLevel(res.room.kioskLevel);
       setActiveBranchId(res.room.activeBranchId);
       setCarrierEnabled(Boolean(res.room.carrierEnabled));
+      setTimeOfDay(res.room.timeOfDay);
       setBranches(res.room.branches);
       pushToast(`👥 انضممت إلى الغرفة #${res.room.code}`, "info");
       return null;
@@ -2069,6 +2154,9 @@ export function KoshkLemonGame() {
         ownedUpgrades={ownedUpgrades}
         purchasedGear={purchasedGear}
         equippedGearId={equippedGearId}
+        tableLightingOwned={tableLightingOwned}
+        seatingLevel={seatingLevel}
+        timeOfDay={timeOfDay}
         branches={branches}
         carrierEnabled={carrierEnabled}
         roundEnded={roundEnded}
@@ -2109,6 +2197,9 @@ export function KoshkLemonGame() {
         maxPitcherMl={maxPitcherMl}
         kioskLevel={kioskLevel}
         activeBranchId={activeBranchId}
+        timeOfDay={timeOfDay}
+        activeCustomersCount={customers.length}
+        maxActiveCustomers={maxQueueSize}
         cupSellPrice={cupSellPrice}
         openBranchesCount={openBranchesCount}
         heldItem={heldItem}

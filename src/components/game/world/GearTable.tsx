@@ -1,31 +1,65 @@
 "use client";
 
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
+import * as THREE from "three";
 import {
   GEAR_TABLE_CENTER,
   GEAR_TABLE_TOP_Y,
   getGearTableSlotWorldPos,
 } from "@/lib/worldLayout";
 import { GearItemMesh } from "@/components/game/world/GearItemVisuals";
-import type { PurchasedGearMap, ShopItemId } from "@/types/game";
+import type { DayPhase, PurchasedGearMap, ShopItemId } from "@/types/game";
+
+const BULB_GEO = new THREE.SphereGeometry(0.068, 10, 8);
+const BULB_MAT = new THREE.MeshStandardMaterial({
+  color: "#fef08a",
+  emissive: "#facc15",
+  emissiveIntensity: 1.25,
+});
+const LAMP_POST_MAT = new THREE.MeshStandardMaterial({
+  color: "#1e293b",
+  metalness: 0.45,
+  roughness: 0.45,
+});
+const BULB_XS = [-1.04, -0.52, 0, 0.52, 1.04];
 
 interface GearTableProps {
   purchasedGear: PurchasedGearMap;
+  tableLightingOwned: boolean;
+  timeOfDay: DayPhase;
   highlightedTable: boolean;
   highlightedItemId: ShopItemId | null;
 }
 
 export function GearTable({
   purchasedGear,
+  tableLightingOwned,
+  timeOfDay,
   highlightedTable,
   highlightedItemId,
 }: GearTableProps) {
+  const bulbsRef = useRef<THREE.InstancedMesh>(null);
+
   const tableItems = useMemo(() => {
     return Object.values(purchasedGear).filter(
       (entry): entry is NonNullable<typeof entry> =>
         Boolean(entry && entry.location === "table")
     );
   }, [purchasedGear]);
+
+  useLayoutEffect(() => {
+    if (!tableLightingOwned || !bulbsRef.current) return;
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < BULB_XS.length; i++) {
+      dummy.position.set(BULB_XS[i], 2.08, -0.04);
+      dummy.updateMatrix();
+      bulbsRef.current.setMatrixAt(i, dummy.matrix);
+    }
+    bulbsRef.current.instanceMatrix.needsUpdate = true;
+  }, [tableLightingOwned]);
+
+  const lightIntensity =
+    timeOfDay === "night" ? 4.2 : timeOfDay === "sunset" ? 2.6 : 1.1;
 
   return (
     <group>
@@ -85,6 +119,41 @@ export function GearTable({
             <ringGeometry args={[1.55, 1.72, 32]} />
             <meshBasicMaterial color="#fde047" />
           </mesh>
+        )}
+
+        {/* PAID GEAR TABLE LIGHTING RIG (strictly hidden until tableLightingOwned === true) */}
+        {tableLightingOwned && (
+          <group>
+            {/* Left & Right Lamp Support Posts */}
+            <mesh position={[-1.26, 1.56, -0.46]} material={LAMP_POST_MAT} castShadow>
+              <cylinderGeometry args={[0.04, 0.05, 1.24, 8]} />
+            </mesh>
+            <mesh position={[1.26, 1.56, -0.46]} material={LAMP_POST_MAT} castShadow>
+              <cylinderGeometry args={[0.04, 0.05, 1.24, 8]} />
+            </mesh>
+            {/* Top Cantilever Arms & Crossbar */}
+            <mesh position={[-1.26, 2.16, -0.25]} material={LAMP_POST_MAT}>
+              <boxGeometry args={[0.06, 0.06, 0.48]} />
+            </mesh>
+            <mesh position={[1.26, 2.16, -0.25]} material={LAMP_POST_MAT}>
+              <boxGeometry args={[0.06, 0.06, 0.48]} />
+            </mesh>
+            <mesh position={[0, 2.16, -0.04]} material={LAMP_POST_MAT}>
+              <boxGeometry args={[2.62, 0.07, 0.07]} />
+            </mesh>
+            {/* Instanced Warm Hanging Bulbs */}
+            <instancedMesh
+              ref={bulbsRef}
+              args={[BULB_GEO, BULB_MAT, BULB_XS.length]}
+            />
+            {/* Warm illumination over purchased gear items */}
+            <pointLight
+              position={[0, 1.92, 0.08]}
+              color="#fde047"
+              intensity={lightIntensity}
+              distance={8.5}
+            />
+          </group>
         )}
       </group>
 
