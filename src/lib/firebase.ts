@@ -1,5 +1,9 @@
 import { initializeApp, getApps, type FirebaseApp } from "firebase/app";
-import { getFirestore, type Firestore } from "firebase/firestore";
+import {
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from "firebase/firestore";
 
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
@@ -23,6 +27,13 @@ export function getFirebaseDb(): Firestore | null {
   }
   if (cachedDb) return cachedDb;
   cachedApp = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
-  cachedDb = getFirestore(cachedApp);
+  try {
+    cachedDb = initializeFirestore(cachedApp, {
+      ignoreUndefinedProperties: true,
+    });
+  } catch {
+    // Fallback if Firestore was already initialized during HMR
+    cachedDb = getFirestore(cachedApp);
+  }
   return cachedDb;
 }

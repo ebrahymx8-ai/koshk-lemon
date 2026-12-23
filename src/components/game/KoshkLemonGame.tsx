@@ -627,7 +627,11 @@ export function KoshkLemonGame() {
       },
     });
     voiceManagerRef.current = manager;
-    void manager.start();
+    // Decoupled from room join: mic/WebRTC failures must never block or fail joining a room
+    void manager.start().catch((err) => {
+      console.error("[voice] proximity voice start failed (non-blocking)", err);
+      setVoiceStatus("unavailable");
+    });
 
     return () => {
       manager.dispose();

@@ -69,20 +69,56 @@ export interface PlayerPresencePayload {
   receivedAt?: number;
 }
 
+/**
+ * Recursively strips all `undefined` properties before writing to Firestore
+ * so `setDoc` / `tx.set` / `addDoc` can never throw `invalid-argument`.
+ */
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function toAsciiDigits(input: string): string {
+  return input
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
 export function normalizeRoomCode(input: string): string {
-  return input.trim().toUpperCase().replace(/\s+/g, "");
+  return toAsciiDigits(String(input ?? ""))
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
 }
 
 export function generateRoomCode(): string {
   return normalizeRoomCode(String(Math.floor(1000 + Math.random() * 9000)));
 }
 
-function mapFirestoreRoomError(err: unknown, context: "create" | "join"): string {
+function extractFirestoreErrorDetails(err: unknown): { code: string; message: string } {
   const code =
     typeof err === "object" && err !== null && "code" in err
       ? String((err as { code?: unknown }).code ?? "")
       : "";
-  const msg = err instanceof Error ? err.message : String(err ?? "");
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  return { code, message };
+}
+
+function mapFirestoreRoomError(err: unknown, context: "create" | "join"): string {
+  const { code, message: msg } = extractFirestoreErrorDetails(err);
 
   if (msg === "NOT_FOUND") {
     return "رمز الغرفة غير موجود. تأكد من الرمز وحاول مرة أخرى.";
@@ -175,18 +211,31 @@ export function normalizeBranches(input?: Partial<Record<string, unknown>>): Bra
 
 function normalizePlayer(raw: Partial<RoomPlayer>, fallbackIndex: number): RoomPlayer {
   const now = Date.now();
-  return {
-    id: raw.id ?? `p-unknown-${fallbackIndex}`,
-    name: raw.name ?? `بائع الليمون ${fallbackIndex + 1}`,
+  const safeName =
+    typeof raw.name === "string" && raw.name.trim().length > 0
+      ? raw.name.trim()
+      : `لاعب ${fallbackIndex + 1}`;
+  const player: RoomPlayer = {
+    id: raw.id && raw.id.trim().length > 0 ? raw.id.trim() : `p-unknown-${fallbackIndex}`,
+    name: safeName,
     color: raw.color ?? PLAYER_COLORS[fallbackIndex % PLAYER_COLORS.length],
     joinedAt: typeof raw.joinedAt === "number" ? raw.joinedAt : now,
-    position: raw.position,
-    rotationY: raw.rotationY,
     micMuted: Boolean(raw.micMuted),
     lastSeen: typeof raw.lastSeen === "number" ? raw.lastSeen : now,
     online: raw.online !== false,
     kicked: Boolean(raw.kicked),
   };
+  if (Array.isArray(raw.position) && raw.position.length === 3) {
+    player.position = [
+      Number(raw.position[0]) || 0,
+      Number(raw.position[1]) || 0,
+      Number(raw.position[2]) || 0,
+    ];
+  }
+  if (typeof raw.rotationY === "number" && Number.isFinite(raw.rotationY)) {
+    player.rotationY = raw.rotationY;
+  }
+  return player;
 }
 
 export function isPlayerStale(player: RoomPlayer, now = Date.now()): boolean {
@@ -393,12 +442,11 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
     Boolean(raw.tableLightingOwned) && ownedUpgrades.includes("table_lighting");
   const seatingOwned =
     Boolean(raw.seatingOwned || derivedSeatingLevel > 0) && derivedSeatingLevel > 0;
-  return {
+  const room: RoomState = {
     code: normalizeRoomCode(raw.code ?? "0000"),
     mode: raw.mode === "firebase" ? "firebase" : "local",
     hostId,
     closed: Boolean(raw.closed),
-    closedReason: raw.closedReason,
     kickedPlayerIds: Array.isArray(raw.kickedPlayerIds) ? raw.kickedPlayerIds : [],
     processedTxIds: Array.isArray(raw.processedTxIds) ? raw.processedTxIds.slice(-80) : [],
     activeBranchId: normalizeActiveBranchId(raw.activeBranchId),
@@ -423,6 +471,10 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
     players,
     updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
   };
+  if (typeof raw.closedReason === "string" && raw.closedReason.length > 0) {
+    room.closedReason = raw.closedReason;
+  }
+  return room;
 }
 
 function readLocalRoom(codeInput: string): RoomState | null {
@@ -479,11 +531,12 @@ export async function createRoom(
     branches: BranchesMap;
   }
 ): Promise<RoomActionResult> {
+  const cleanPlayerId = (playerId ?? "").trim() || createLocalPlayerId();
   const code = generateRoomCode();
   const now = Date.now();
   const host: RoomPlayer = {
-    id: playerId,
-    name: playerName.trim() || "بائع الليمون 1",
+    id: cleanPlayerId,
+    name: (playerName ?? "").trim() || "لاعب",
     color: PLAYER_COLORS[0],
     joinedAt: now,
     lastSeen: now,
@@ -496,7 +549,7 @@ export async function createRoom(
   const initialRoom: RoomState = {
     code,
     mode: isFirebaseConfigured ? "firebase" : "local",
-    hostId: playerId,
+    hostId: cleanPlayerId,
     closed: false,
     kickedPlayerIds: [],
     processedTxIds: [],
@@ -522,12 +575,12 @@ export async function createRoom(
   if (db) {
     try {
       const ref = doc(db, "rooms", code);
-      await setDoc(ref, initialRoom, { merge: true });
-      const hostPresenceRef = doc(db, "rooms", code, "presence", playerId);
+      await setDoc(ref, stripUndefinedDeep(initialRoom), { merge: true });
+      const hostPresenceRef = doc(db, "rooms", code, "presence", cleanPlayerId);
       await setDoc(
         hostPresenceRef,
-        {
-          playerId,
+        stripUndefinedDeep({
+          playerId: cleanPlayerId,
           position: [0, 1.68, -0.65],
           velocity: [0, 0],
           rotationY: 0,
@@ -541,11 +594,19 @@ export async function createRoom(
           online: true,
           lastSeen: now,
           updatedAt: now,
-        },
+        }),
         { merge: true }
       );
       return { ok: true, room: initialRoom };
     } catch (err) {
+      const { code: errCode, message: errMsg } = extractFirestoreErrorDetails(err);
+      console.error("[roomService] createRoom failed", {
+        code: errCode,
+        message: errMsg,
+        roomCode: code,
+        playerId: cleanPlayerId,
+        err,
+      });
       return { ok: false, error: mapFirestoreRoomError(err, "create") };
     }
   }
@@ -574,16 +635,22 @@ export async function joinRoom(
   playerId: string,
   playerName: string
 ): Promise<RoomActionResult> {
-  const code = normalizeRoomCode(codeInput);
-  if (code.length < 4) {
-    return { ok: false, error: "أدخل رمز غرفة صحيح (4 خانات على الأقل)." };
+  const cleanCode = normalizeRoomCode(codeInput);
+  const cleanPlayerId = (playerId ?? "").trim();
+  const safePlayerName = (playerName ?? "").trim() || "لاعب";
+
+  if (!cleanCode || cleanCode.length < 4) {
+    return { ok: false, error: "أدخل رمز غرفة صحيح (4 أرقام على الأقل)." };
+  }
+  if (!cleanPlayerId) {
+    return { ok: false, error: "معرّف اللاعب غير جاهز بعد، أعد المحاولة." };
   }
 
   const now = Date.now();
   const db = getFirebaseDb();
   if (db) {
     try {
-      const ref = doc(db, "rooms", code);
+      const ref = doc(db, "rooms", cleanCode);
       const updated = await runTransaction(db, async (tx) => {
         const snap = await tx.get(ref);
         if (!snap.exists()) {
@@ -593,21 +660,21 @@ export async function joinRoom(
         if (data.closed) {
           throw new Error("ROOM_CLOSED");
         }
-        if (data.kickedPlayerIds?.includes(playerId)) {
+        if (data.kickedPlayerIds?.includes(cleanPlayerId)) {
           throw new Error("PLAYER_KICKED");
         }
 
         // Do NOT reject or drop existing players / host on delayed first heartbeat or temporary online: false
         const activePlayers = [...data.players];
 
-        const existingIdx = activePlayers.findIndex((p) => p.id === playerId);
+        const existingIdx = activePlayers.findIndex((p) => p.id === cleanPlayerId);
         if (existingIdx === -1) {
           if (activePlayers.length >= MAX_ROOM_PLAYERS) {
             throw new Error("ROOM_FULL");
           }
           activePlayers.push({
-            id: playerId,
-            name: playerName.trim() || `بائع الليمون ${activePlayers.length + 1}`,
+            id: cleanPlayerId,
+            name: safePlayerName,
             color: PLAYER_COLORS[activePlayers.length % PLAYER_COLORS.length],
             joinedAt: now,
             lastSeen: now,
@@ -617,32 +684,32 @@ export async function joinRoom(
         } else {
           activePlayers[existingIdx] = {
             ...activePlayers[existingIdx],
-            name: playerName.trim() || activePlayers[existingIdx].name,
+            name: safePlayerName || activePlayers[existingIdx].name,
             lastSeen: now,
             online: true,
             kicked: false,
           };
         }
         const nextHostId = pickNextHostId(activePlayers, data.hostId);
-        const nextRoom: RoomState = {
+        const nextRoom: RoomState = stripUndefinedDeep({
           ...data,
-          code,
+          code: cleanCode,
           mode: "firebase",
           closed: false,
           hostId: nextHostId,
           players: activePlayers,
           updatedAt: now,
-        };
+        });
         tx.set(ref, nextRoom, { merge: true });
         return nextRoom;
       });
 
       // Immediately create/merge the joining player's presence document
-      const presenceRef = doc(db, "rooms", code, "presence", playerId);
+      const presenceRef = doc(db, "rooms", cleanCode, "presence", cleanPlayerId);
       await setDoc(
         presenceRef,
-        {
-          playerId,
+        stripUndefinedDeep({
+          playerId: cleanPlayerId,
           position: [1.2, 1.68, -0.65],
           velocity: [0, 0],
           rotationY: 0,
@@ -657,18 +724,26 @@ export async function joinRoom(
           lastSeen: now,
           kicked: false,
           updatedAt: now,
-        },
+        }),
         { merge: true }
       );
 
       return { ok: true, room: updated };
     } catch (err) {
+      const { code: errCode, message: errMsg } = extractFirestoreErrorDetails(err);
+      console.error("[roomService] joinRoom failed", {
+        code: errCode,
+        message: errMsg,
+        roomCode: cleanCode,
+        playerId: cleanPlayerId,
+        err,
+      });
       // Never silently fall back to a local demo room when Firebase is configured
       return { ok: false, error: mapFirestoreRoomError(err, "join") };
     }
   }
 
-  const existing = readLocalRoom(code);
+  const existing = readLocalRoom(cleanCode);
   if (!existing) {
     return { ok: false, error: "رمز الغرفة غير موجود محلياً. أنشئ غرفة أولاً أو تحقق من الرمز." };
   }
@@ -677,20 +752,20 @@ export async function joinRoom(
     return { ok: false, error: "الغرفة مغلقة حالياً ولا يمكن الانضمام إليها." };
   }
 
-  if (existing.kickedPlayerIds?.includes(playerId)) {
+  if (existing.kickedPlayerIds?.includes(cleanPlayerId)) {
     return { ok: false, error: "تم طردك من هذه الغرفة بواسطة المضيف." };
   }
 
   const activePlayers = [...existing.players];
 
-  const existingIdx = activePlayers.findIndex((p) => p.id === playerId);
+  const existingIdx = activePlayers.findIndex((p) => p.id === cleanPlayerId);
   if (existingIdx === -1) {
     if (activePlayers.length >= MAX_ROOM_PLAYERS) {
       return { ok: false, error: "الغرفة ممتلئة (الحد الأقصى 3 لاعبين)." };
     }
     activePlayers.push({
-      id: playerId,
-      name: playerName.trim() || `بائع الليمون ${activePlayers.length + 1}`,
+      id: cleanPlayerId,
+      name: safePlayerName,
       color: PLAYER_COLORS[activePlayers.length % PLAYER_COLORS.length],
       joinedAt: now,
       lastSeen: now,
@@ -708,7 +783,7 @@ export async function joinRoom(
 
   const nextRoom: RoomState = {
     ...existing,
-    code,
+    code: cleanCode,
     closed: false,
     hostId: pickNextHostId(activePlayers, existing.hostId),
     players: activePlayers,
@@ -736,14 +811,17 @@ export async function leaveRoom(
           const data = normalizeRoom(snap.data() as Partial<RoomState>);
           const remaining = data.players.filter((p) => p.id !== playerId);
           const nextHostId = pickNextHostId(remaining, data.hostId);
-          tx.set(ref, {
-            ...data,
-            closed: false,
-            hostId: nextHostId,
-            players: remaining,
-            purchasedGear: releaseGearHeldBy(data.purchasedGear, playerId),
-            updatedAt: now,
-          });
+          tx.set(
+            ref,
+            stripUndefinedDeep({
+              ...data,
+              closed: false,
+              hostId: nextHostId,
+              players: remaining,
+              purchasedGear: releaseGearHeldBy(data.purchasedGear, playerId),
+              updatedAt: now,
+            })
+          );
         });
         const presenceRef = doc(db, "rooms", code, "presence", playerId);
         await setDoc(
@@ -794,13 +872,16 @@ export async function kickPlayerFromRoom(
           const kickedSet = new Set(data.kickedPlayerIds ?? []);
           kickedSet.add(targetPlayerId);
           const remaining = data.players.filter((p) => p.id !== targetPlayerId);
-          tx.set(ref, {
-            ...data,
-            players: remaining,
-            purchasedGear: releaseGearHeldBy(data.purchasedGear, targetPlayerId),
-            kickedPlayerIds: Array.from(kickedSet),
-            updatedAt: now,
-          });
+          tx.set(
+            ref,
+            stripUndefinedDeep({
+              ...data,
+              players: remaining,
+              purchasedGear: releaseGearHeldBy(data.purchasedGear, targetPlayerId),
+              kickedPlayerIds: Array.from(kickedSet),
+              updatedAt: now,
+            })
+          );
           return true;
         });
         if (didKick) {
@@ -871,11 +952,14 @@ export async function sendPlayerHeartbeat(
             online,
             lastSeen: now,
           };
-          tx.set(roomRef, {
-            ...data,
-            players: nextPlayers,
-            updatedAt: now,
-          });
+          tx.set(
+            roomRef,
+            stripUndefinedDeep({
+              ...data,
+              players: nextPlayers,
+              updatedAt: now,
+            })
+          );
         });
         return;
       } catch {
@@ -926,18 +1010,21 @@ export async function pruneStalePlayers(
             nextHostId !== data.hostId
           ) {
             const activeIds = new Set(activePlayers.map((p) => p.id));
-            tx.set(roomRef, {
-              ...data,
-              closed: false,
-              hostId: nextHostId,
-              players: activePlayers,
-              purchasedGear: normalizePurchasedGear(
-                data.ownedUpgrades,
-                data.purchasedGear,
-                activeIds
-              ),
-              updatedAt: now,
-            });
+            tx.set(
+              roomRef,
+              stripUndefinedDeep({
+                ...data,
+                closed: false,
+                hostId: nextHostId,
+                players: activePlayers,
+                purchasedGear: normalizePurchasedGear(
+                  data.ownedUpgrades,
+                  data.purchasedGear,
+                  activeIds
+                ),
+                updatedAt: now,
+              })
+            );
           }
         });
         return;
@@ -1102,7 +1189,7 @@ export async function applyRoomEconomyTransaction(
           const next = applyToRoom(current);
           if (!next) return null;
           if (next !== current) {
-            tx.set(ref, next);
+            tx.set(ref, stripUndefinedDeep(next));
           }
           return next;
         });
@@ -1171,13 +1258,16 @@ export async function syncRoomProgress(
               ? { ...current.purchasedGear, ...patch.purchasedGear }
               : current.purchasedGear
           );
-          tx.set(ref, {
-            ...current,
-            ...patch,
-            ownedUpgrades: mergedUpgrades,
-            purchasedGear: mergedGear,
-            updatedAt: Date.now(),
-          });
+          tx.set(
+            ref,
+            stripUndefinedDeep({
+              ...current,
+              ...patch,
+              ownedUpgrades: mergedUpgrades,
+              purchasedGear: mergedGear,
+              updatedAt: Date.now(),
+            })
+          );
         });
         return;
       } catch {
@@ -1268,6 +1358,12 @@ export function connectRoomListener(
   | { ok: false; error: string }
 > {
   const code = normalizeRoomCode(codeInput);
+  if (!code) {
+    return Promise.resolve({
+      ok: false,
+      error: "رمز الغرفة فارغ أو غير صالح.",
+    });
+  }
 
   if (mode === "firebase") {
     const db = getFirebaseDb();
@@ -1345,6 +1441,13 @@ export function connectRoomListener(
             settled = true;
             clearTimer();
             unsub();
+            const { code: errCode, message: errMsg } = extractFirestoreErrorDetails(err);
+            console.error("[roomService] connectRoomListener failed", {
+              code: errCode,
+              message: errMsg,
+              roomCode: code,
+              err,
+            });
             resolve({ ok: false, error: mapFirestoreRoomError(err, "join") });
           }
         }
@@ -1419,7 +1522,7 @@ export async function updatePlayerPresence(
     if (db) {
       try {
         const ref = doc(db, "rooms", code, "presence", playerId);
-        await setDoc(ref, payload, { merge: true });
+        await setDoc(ref, stripUndefinedDeep(payload), { merge: true });
         return;
       } catch {
         // Ignore transient network errors for throttled presence ticks
@@ -1634,7 +1737,7 @@ export async function sendVoiceSignal(
     if (db) {
       try {
         const signalsCol = collection(db, "rooms", code, "voiceSignals");
-        await addDoc(signalsCol, signal);
+        await addDoc(signalsCol, stripUndefinedDeep(signal));
         return;
       } catch {
         // Fall through to local BroadcastChannel if network fails
