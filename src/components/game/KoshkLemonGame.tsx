@@ -1,0 +1,1166 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import {
+  BRANCH_DEFINITIONS,
+  CUP_JUICE_COST_ML,
+  INITIAL_LEMON_PILE,
+  MAX_BRANCH_LEVEL,
+  MAX_KIOSK_LEVEL,
+  createInitialBranches,
+  getBranchDef,
+  getBranchIncomePerTick,
+  getBranchUpgradeCost,
+  getCarryLimit,
+  getChopsRequired,
+  getCupSellPrice,
+  getCustomerPatienceBonusSec,
+  getCustomerSpawnIntervalMs,
+  getJuicePerLemonMl,
+  getKioskLevelDef,
+  getMaxPitcherJuiceMl,
+  getPlayerMoveSpeed,
+  getShopItem,
+} from "@/lib/shopCatalog";
+import {
+  clearLocalSave,
+  createLocalPlayerId,
+  createRoom,
+  joinRoom,
+  leaveRoom,
+  readLocalSave,
+  subscribeToRoom,
+  syncRoomProgress,
+  writeLocalSave,
+} from "@/lib/roomService";
+import { playGameSound } from "@/lib/sound";
+import type { RawAimHit } from "@/components/game/world/FirstPersonController";
+import { GameHUD } from "@/components/ui/GameHUD";
+import { ShopModal } from "@/components/ui/ShopModal";
+import { RoomModal } from "@/components/ui/RoomModal";
+import {
+  MobileLandscapeGuard,
+  requestLandscapeFullscreen,
+} from "@/components/ui/MobileLandscapeGuard";
+import type {
+  BranchId,
+  BranchesMap,
+  CustomerOrderInfo,
+  DroppedItem,
+  FloatingToast,
+  HeldItem,
+  InteractTarget,
+  MobileInputState,
+  PrepStationState,
+  RoomState,
+  ShopItemId,
+} from "@/types/game";
+
+const GameScene = dynamic(
+  () =>
+    import("@/components/game/GameScene").then((mod) => ({
+      default: mod.GameScene,
+    })),
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-b from-sky-400 to-emerald-400 text-white"
+        dir="rtl"
+      >
+        <div className="rounded-3xl border-4 border-yellow-300 bg-white/95 px-8 py-6 text-center text-slate-900 shadow-2xl">
+          <div className="text-5xl">🍋</div>
+          <h1 className="mt-2 text-2xl font-black">كشك الليمون 3D</h1>
+          <p className="mt-1 text-sm font-bold text-slate-600">
+            جاري تجهيز الكشك والحي الكرتوني...
+          </p>
+        </div>
+      </div>
+    ),
+  }
+);
+
+const CUSTOMER_PALETTE = [
+  { name: "سعد", color: "#ef4444" },
+  { name: "نورة", color: "#ec4899" },
+  { name: "خالد", color: "#3b82f6" },
+  { name: "سارة", color: "#a855f7" },
+  { name: "فيصل", color: "#14b8a6" },
+  { name: "ريم", color: "#f97316" },
+];
+
+const INITIAL_CUSTOMERS: CustomerOrderInfo[] = [
+  {
+    id: "cust-1",
+    name: "سعد",
+    shirtColor: "#ef4444",
+    slotIndex: 1,
+    patience: 1,
+    maxPatienceSec: 42,
+    arrived: false,
+    status: "waiting",
+    tipBonus: 0,
+  },
+  {
+    id: "cust-2",
+    name: "نورة",
+    shirtColor: "#ec4899",
+    slotIndex: 0,
+    patience: 1,
+    maxPatienceSec: 45,
+    arrived: false,
+    status: "waiting",
+    tipBonus: 0,
+  },
+];
+
+function getDroppedItemLabel(item: DroppedItem): string {
+  switch (item.itemType) {
+    case "whole_lemon":
+      return `ليمون خام (${item.count})`;
+    case "cut_lemon":
+      return `ليمون مقطّع (${item.count})`;
+    case "lemonade_cup":
+      return `كوب عصير ليمون (${item.count})`;
+  }
+}
+
+export function KoshkLemonGame() {
+  // Economy & progression (starts at 0 SAR with manual tools only; saved locally once played)
+  const [balance, setBalance] = useState<number>(0);
+  const [cupsServed, setCupsServed] = useState<number>(0);
+  const [lemonPileCount, setLemonPileCount] = useState<number>(INITIAL_LEMON_PILE);
+  const [ownedUpgrades, setOwnedUpgrades] = useState<ShopItemId[]>([]);
+  const [kioskLevel, setKioskLevel] = useState<number>(1);
+  const [branches, setBranches] = useState<BranchesMap>(() => createInitialBranches());
+  const hydratedRef = useRef<boolean>(false);
+
+  // Core loop & dropped items state
+  const [heldItem, setHeldItem] = useState<HeldItem>({ type: "none", count: 0 });
+  const [droppedItems, setDroppedItems] = useState<DroppedItem[]>([]);
+  const droppedSeqRef = useRef<number>(1);
+  const [prep, setPrep] = useState<PrepStationState>({
+    boardWholeLemons: 0,
+    boardChopProgress: 0,
+    boardCutHalves: 0,
+    pitcherJuiceMl: 0,
+    readyCupsOnCounter: 0,
+  });
+
+  // Customers & animations
+  const [customers, setCustomers] = useState<CustomerOrderInfo[]>(INITIAL_CUSTOMERS);
+  const customerSeqRef = useRef<number>(3);
+  const [chopAnimNonce, setChopAnimNonce] = useState<number>(0);
+  const [servedNonce, setServedNonce] = useState<number>(0);
+
+  // Aim & UI state
+  const [aimHit, setAimHit] = useState<RawAimHit | null>(null);
+  const [pointerLocked, setPointerLocked] = useState<boolean>(false);
+  const [shopOpen, setShopOpen] = useState<boolean>(false);
+  const [roomModalOpen, setRoomModalOpen] = useState<boolean>(false);
+  const [muted, setMuted] = useState<boolean>(false);
+  const [showMobileControls, setShowMobileControls] = useState<boolean>(false);
+  const [portraitBlocked, setPortraitBlocked] = useState<boolean>(false);
+  const [toasts, setToasts] = useState<FloatingToast[]>([]);
+  const toastIdRef = useRef<number>(1);
+
+  // Multiplayer room state (2-3 players via Local Demo Mode / optional Firebase)
+  const playerIdRef = useRef<string | null>(null);
+  const getPlayerId = useCallback(() => {
+    if (!playerIdRef.current) {
+      playerIdRef.current = createLocalPlayerId();
+    }
+    return playerIdRef.current;
+  }, []);
+  const [playerName, setPlayerName] = useState<string>("بائع الليمون");
+  const [room, setRoom] = useState<RoomState | null>(null);
+  const roomRef = useRef<RoomState | null>(null);
+
+  const mobileInputRef = useRef<MobileInputState>({
+    forward: false,
+    backward: false,
+    left: false,
+    right: false,
+    lookDeltaX: 0,
+    lookDeltaY: 0,
+  });
+  const dropPosRef = useRef<[number, number, number]>([0, 0.14, 0.4]);
+
+  // Hydrate local save on mount without violating SSR prerender determinism
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const saved = readLocalSave();
+      if (saved) {
+        setBalance(saved.balance);
+        setCupsServed(saved.cupsServed);
+        setLemonPileCount(saved.lemonPileCount);
+        setOwnedUpgrades(saved.ownedUpgrades);
+        setKioskLevel(saved.kioskLevel);
+        setBranches(saved.branches);
+      }
+      hydratedRef.current = true;
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  // Persist progress locally whenever economy/upgrades/kiosk/branches change
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    writeLocalSave({
+      balance,
+      cupsServed,
+      lemonPileCount,
+      ownedUpgrades,
+      kioskLevel,
+      branches,
+    });
+  }, [balance, cupsServed, lemonPileCount, ownedUpgrades, kioskLevel, branches]);
+
+  // Enable mobile touch controls automatically when a touch pointer is detected
+  useEffect(() => {
+    const onFirstTouch = () => {
+      setShowMobileControls(true);
+    };
+    window.addEventListener("touchstart", onFirstTouch, { once: true, passive: true });
+    return () => window.removeEventListener("touchstart", onFirstTouch);
+  }, []);
+
+  useEffect(() => {
+    roomRef.current = room;
+  }, [room]);
+
+  const pushToast = useCallback(
+    (text: string, tone: FloatingToast["tone"] = "info") => {
+      const id = toastIdRef.current++;
+      setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, 2200);
+    },
+    []
+  );
+
+  // Subscribe to room updates when inside a room
+  useEffect(() => {
+    if (!room?.code) return;
+    const unsubscribe = subscribeToRoom(room.code, room.mode, (updated) => {
+      setRoom(updated);
+      setBalance(updated.sharedBalance);
+      setCupsServed(updated.cupsServed);
+      setLemonPileCount(updated.lemonPileCount);
+      setOwnedUpgrades(updated.ownedUpgrades);
+      setKioskLevel(updated.kioskLevel);
+      setBranches(updated.branches);
+    });
+    return unsubscribe;
+  }, [room?.code, room?.mode]);
+
+  const syncIfInRoom = useCallback(
+    (
+      patch: Partial<
+        Pick<
+          RoomState,
+          | "sharedBalance"
+          | "cupsServed"
+          | "lemonPileCount"
+          | "ownedUpgrades"
+          | "kioskLevel"
+          | "branches"
+        >
+      >
+    ) => {
+      const currentRoom = roomRef.current;
+      if (!currentRoom) return;
+      void syncRoomProgress(currentRoom, patch);
+    },
+    []
+  );
+
+  // Derived stats from upgrades + kiosk level
+  const carryLimit = useMemo(
+    () => getCarryLimit(ownedUpgrades, kioskLevel),
+    [ownedUpgrades, kioskLevel]
+  );
+  const moveSpeed = useMemo(() => getPlayerMoveSpeed(ownedUpgrades), [ownedUpgrades]);
+  const chopsRequired = useMemo(
+    () => getChopsRequired(ownedUpgrades),
+    [ownedUpgrades]
+  );
+  const juicePerLemonMl = useMemo(
+    () => getJuicePerLemonMl(ownedUpgrades),
+    [ownedUpgrades]
+  );
+  const maxPitcherMl = useMemo(
+    () => getMaxPitcherJuiceMl(ownedUpgrades, kioskLevel),
+    [ownedUpgrades, kioskLevel]
+  );
+  const cupSellPrice = useMemo(
+    () => getCupSellPrice(ownedUpgrades, kioskLevel),
+    [ownedUpgrades, kioskLevel]
+  );
+  const patienceBonusSec = useMemo(
+    () => getCustomerPatienceBonusSec(ownedUpgrades, kioskLevel),
+    [ownedUpgrades, kioskLevel]
+  );
+  const customerSpawnMs = useMemo(
+    () => getCustomerSpawnIntervalMs(ownedUpgrades),
+    [ownedUpgrades]
+  );
+  const openBranchesCount = useMemo(
+    () => Object.values(branches).filter((b) => b.unlocked).length,
+    [branches]
+  );
+
+  const handleCustomerArrived = useCallback((customerId: string) => {
+    setCustomers((prev) =>
+      prev.map((c) =>
+        c.id === customerId && !c.arrived ? { ...c, arrived: true } : c
+      )
+    );
+  }, []);
+
+  // Periodically ensure 2-3 customers are lined up at the kiosk
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setCustomers((prev) => {
+        if (prev.length >= 3) return prev;
+        const usedSlots = new Set(prev.map((c) => c.slotIndex));
+        const freeSlot = [1, 0, 2].find((s) => !usedSlots.has(s));
+        if (freeSlot === undefined) return prev;
+        const seq = customerSeqRef.current++;
+        const template = CUSTOMER_PALETTE[seq % CUSTOMER_PALETTE.length];
+        const patienceSec = 38 + (seq % 7) + patienceBonusSec;
+        return [
+          ...prev,
+          {
+            id: `cust-${seq}`,
+            name: template.name,
+            shirtColor: template.color,
+            slotIndex: freeSlot,
+            patience: 1,
+            maxPatienceSec: patienceSec,
+            arrived: false,
+            status: "waiting",
+            tipBonus: 0,
+          },
+        ];
+      });
+    }, customerSpawnMs);
+    return () => window.clearInterval(interval);
+  }, [customerSpawnMs, patienceBonusSec]);
+
+  // Customer patience countdown: pure state transition once arrived
+  useEffect(() => {
+    if (shopOpen || roomModalOpen || portraitBlocked) return;
+    const tickMs = 200;
+    const timer = window.setInterval(() => {
+      setCustomers((prev) => {
+        let changed = false;
+        const next = prev.map((c) => {
+          if (c.status !== "waiting" || !c.arrived) return c;
+          changed = true;
+          const drain = tickMs / 1000 / c.maxPatienceSec;
+          const nextPatience = Math.max(0, c.patience - drain);
+          if (nextPatience <= 0) {
+            return { ...c, patience: 0, status: "leaving_angry" as const };
+          }
+          return { ...c, patience: nextPatience };
+        });
+        return changed ? next : prev;
+      });
+    }, tickMs);
+
+    return () => window.clearInterval(timer);
+  }, [shopOpen, roomModalOpen, portraitBlocked]);
+
+  // Handle angry customer side effects (annoyed sound, toast, and despawn after storm-off)
+  const handledAngryIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    for (const c of customers) {
+      if (c.status === "leaving_angry" && !handledAngryIdsRef.current.has(c.id)) {
+        handledAngryIdsRef.current.add(c.id);
+        playGameSound("angry", muted);
+        pushToast("😠 غادر الزبون غاضباً!", "warn");
+        window.setTimeout(() => {
+          setCustomers((curr) => curr.filter((x) => x.id !== c.id));
+          handledAngryIdsRef.current.delete(c.id);
+        }, 2200);
+      }
+    }
+  }, [customers, muted, pushToast]);
+
+  // Staff automation (gatherer, prep worker, cashier, manager)
+  useEffect(() => {
+    const hasGatherer = ownedUpgrades.includes("worker_gatherer");
+    const hasPrep = ownedUpgrades.includes("worker_prep");
+    const hasCashier = ownedUpgrades.includes("worker_cashier");
+    const hasManager = ownedUpgrades.includes("worker_manager");
+    if (!hasGatherer && !hasPrep && !hasCashier) return;
+
+    const timer = window.setInterval(() => {
+      if (hasGatherer) {
+        setLemonPileCount((prev) => Math.min(INITIAL_LEMON_PILE, prev + 3));
+      }
+      if (hasPrep || hasGatherer) {
+        const mlBoost = (hasPrep ? 120 : 60) * (hasManager ? 1.5 : 1);
+        setPrep((prev) => ({
+          ...prev,
+          pitcherJuiceMl: Math.min(maxPitcherMl, prev.pitcherJuiceMl + Math.round(mlBoost)),
+        }));
+      }
+      if (hasCashier) {
+        const autoEarn = Math.round(cupSellPrice * (hasManager ? 1.5 : 1));
+        setBalance((prevBal) => {
+          const nextBal = prevBal + autoEarn;
+          setCupsServed((prevCups) => {
+            const nextCups = prevCups + 1;
+            syncIfInRoom({ sharedBalance: nextBal, cupsServed: nextCups });
+            return nextCups;
+          });
+          return nextBal;
+        });
+        pushToast(`💵 الكاشير باع عصير (+${autoEarn} ريال)`, "gold");
+        playGameSound("coin", muted);
+      }
+    }, 6500);
+
+    return () => window.clearInterval(timer);
+  }, [ownedUpgrades, maxPitcherMl, cupSellPrice, muted, pushToast, syncIfInRoom]);
+
+  // Unlocked branches periodic passive income
+  useEffect(() => {
+    const hasManager = ownedUpgrades.includes("worker_manager");
+    const totalPerTick = BRANCH_DEFINITIONS.reduce(
+      (sum, def) => sum + getBranchIncomePerTick(def.id, branches[def.id]),
+      0
+    );
+    if (totalPerTick <= 0) return;
+
+    const timer = window.setInterval(() => {
+      const earned = Math.round(totalPerTick * (hasManager ? 1.25 : 1));
+      setBalance((prevBal) => {
+        const nextBal = prevBal + earned;
+        syncIfInRoom({ sharedBalance: nextBal });
+        return nextBal;
+      });
+      pushToast(`🗺️ دخل الفروع: +${earned} ريال`, "gold");
+    }, 6000);
+
+    return () => window.clearInterval(timer);
+  }, [branches, ownedUpgrades, pushToast, syncIfInRoom]);
+
+  // Global keyboard shortcuts (B = Shop, M = Room)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        return;
+      }
+      if (e.code === "KeyB" && !e.repeat) {
+        setRoomModalOpen(false);
+        setShopOpen((prev) => !prev);
+      } else if (e.code === "KeyM" && !e.repeat) {
+        setShopOpen(false);
+        setRoomModalOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Drop currently held item in front of the player (Q / G or mobile Drop button)
+  const handleTriggerDrop = useCallback(() => {
+    if (shopOpen || roomModalOpen) return;
+    if (heldItem.type === "none" || heldItem.count <= 0) return;
+
+    const droppedType = heldItem.type;
+    const droppedCount = heldItem.count;
+    const [dx, dy, dz] = dropPosRef.current;
+    const id = `drop-${droppedSeqRef.current++}`;
+
+    const newItem: DroppedItem = {
+      id,
+      itemType: droppedType,
+      count: droppedCount,
+      position: [dx, dy, dz],
+      droppedAt: Date.now(),
+    };
+
+    setDroppedItems((prev) => [...prev.slice(-19), newItem]);
+    setHeldItem({ type: "none", count: 0 });
+    playGameSound("drop", muted);
+    pushToast(`⬇️ تم ترك ${getDroppedItemLabel(newItem)} على الأرض`, "info");
+  }, [shopOpen, roomModalOpen, heldItem, muted, pushToast]);
+
+  // Compute contextual prompt for the crosshair target
+  const interactTarget: InteractTarget | null = useMemo(() => {
+    if (!aimHit) return null;
+
+    switch (aimHit.station) {
+      case "dropped_item": {
+        const item = droppedItems.find((d) => d.id === aimHit.droppedItemId);
+        if (!item) return null;
+        const label = getDroppedItemLabel(item);
+        const canStack =
+          heldItem.type === "none" ||
+          (heldItem.type === item.itemType &&
+            item.itemType !== "lemonade_cup" &&
+            heldItem.count < carryLimit);
+        return {
+          station: "dropped_item",
+          droppedItemId: item.id,
+          label: `التقاط ${label}`,
+          sublabel: canStack
+            ? "عنصر مُسقط على الأرض"
+            : "اترك ما بيدك أولاً (Q/G) لالتقاط هذا العنصر",
+          canInteract: canStack,
+        };
+      }
+
+      case "lemon_pile": {
+        if (lemonPileCount <= 0) {
+          return {
+            station: "lemon_pile",
+            label: "إعادة تعبئة جبل الليمون (100 حبة)",
+            sublabel: "الجبل فارغ — اضغط لإعادة التعبئة مجاناً",
+            canInteract: true,
+          };
+        }
+        if (heldItem.type !== "none" && heldItem.type !== "whole_lemon") {
+          return {
+            station: "lemon_pile",
+            label: "جبل الليمون الأصفر",
+            sublabel: "أفرغ يدك أو اترك العنصر (Q/G) قبل التقاط ليمون جديد",
+            canInteract: false,
+          };
+        }
+        if (heldItem.type === "whole_lemon" && heldItem.count >= carryLimit) {
+          return {
+            station: "lemon_pile",
+            label: `يدك ممتلئة (${heldItem.count}/${carryLimit})`,
+            sublabel: "توجه عبر الممر إلى لوح التقطيع في الكشك",
+            canInteract: false,
+          };
+        }
+        return {
+          station: "lemon_pile",
+          label: `التقاط ليمون من الجبل (${lemonPileCount}/${INITIAL_LEMON_PILE})`,
+          sublabel: `سعة الحمل الحالية: حتى ${carryLimit} ليمونة`,
+          canInteract: true,
+        };
+      }
+
+      case "cutting_board": {
+        if (prep.boardWholeLemons > 0) {
+          return {
+            station: "cutting_board",
+            label: `تقطيع الليمون (${prep.boardChopProgress}/${chopsRequired})`,
+            sublabel: `يوجد ${prep.boardWholeLemons} ليمونة على اللوح`,
+            canInteract: true,
+          };
+        }
+        if (heldItem.type === "whole_lemon" && heldItem.count > 0) {
+          return {
+            station: "cutting_board",
+            label: "وضع الليمون على لوح التقطيع",
+            sublabel: `معك ${heldItem.count} ليمونة جاهزة للوضع`,
+            canInteract: true,
+          };
+        }
+        return {
+          station: "cutting_board",
+          label: "لوح التقطيع",
+          sublabel: "التقط ليموناً من جبل الليمون أولاً",
+          canInteract: false,
+        };
+      }
+
+      case "juicer": {
+        if (heldItem.type === "cut_lemon" && heldItem.count > 0) {
+          if (prep.pitcherJuiceMl >= maxPitcherMl) {
+            return {
+              station: "juicer",
+              label: "وعاء العصير ممتلئ!",
+              sublabel: "صب العصير في الأكواب الجاهزة بجانبك",
+              canInteract: false,
+            };
+          }
+          return {
+            station: "juicer",
+            label: "عصر الليمون في الوعاء",
+            sublabel: `+${juicePerLemonMl} مل عصير • الوعاء: ${prep.pitcherJuiceMl}/${maxPitcherMl} مل`,
+            canInteract: true,
+          };
+        }
+        return {
+          station: "juicer",
+          label: `وعاء القياس والعصر (${prep.pitcherJuiceMl}/${maxPitcherMl} مل)`,
+          sublabel:
+            prep.pitcherJuiceMl >= CUP_JUICE_COST_ML
+              ? "العصير جاهز — توجه إلى الأكواب للصب"
+              : "قطّع الليمون على اللوح ثم اعصره هنا",
+          canInteract: false,
+        };
+      }
+
+      case "cups_station": {
+        if (heldItem.type === "lemonade_cup") {
+          return {
+            station: "cups_station",
+            label: "تحمل كوب عصير جاهز بالفعل!",
+            sublabel: "سلّمه لأحد الزبائن المنتظرين أمام الكشك",
+            canInteract: false,
+          };
+        }
+        if (heldItem.type !== "none") {
+          return {
+            station: "cups_station",
+            label: "الأكواب الجاهزة",
+            sublabel: "أنهِ ما بيدك أو اتركه (Q/G) ثم صب العصير",
+            canInteract: false,
+          };
+        }
+        if (prep.pitcherJuiceMl >= CUP_JUICE_COST_ML) {
+          return {
+            station: "cups_station",
+            label: "صب عصير الليمون في كوب جاهز",
+            sublabel: `متبقي بالوعاء ${prep.pitcherJuiceMl} مل • قيمة البيع ${cupSellPrice} ريال`,
+            canInteract: true,
+          };
+        }
+        return {
+          station: "cups_station",
+          label: "الأكواب الجاهزة",
+          sublabel: "اعصر ليموناً في الوعاء أولاً لصب كوب",
+          canInteract: false,
+        };
+      }
+
+      case "customer": {
+        const cust = customers.find((c) => c.id === aimHit.customerId);
+        if (!cust || cust.status !== "waiting") return null;
+        const custName = cust.name;
+        const isImpatient = cust.arrived && cust.patience <= 0.3;
+        if (heldItem.type === "lemonade_cup" && heldItem.count > 0) {
+          return {
+            station: "customer",
+            customerId: aimHit.customerId,
+            label: `تسليم كوب العصير إلى ${custName} (+${cupSellPrice} ريال)`,
+            sublabel: isImpatient
+              ? "⚠️ الزبون على وشك المغادرة غاضباً — أسرع!"
+              : "طلب زبون: كوب عصير ليمون طازج 🍋🥤",
+            canInteract: true,
+          };
+        }
+        return {
+          station: "customer",
+          customerId: aimHit.customerId,
+          label: isImpatient
+            ? `😠 ${custName} بدأ يغضب من التأخير!`
+            : `${custName} ينتظر كوب عصير ليمون 🍋`,
+          sublabel: "جهّز كوب عصير من الطاولة ثم سلّمه هنا",
+          canInteract: false,
+        };
+      }
+
+      case "shop_corner": {
+        return {
+          station: "shop_corner",
+          label: "فتح متجر الأدوات والتطويرات والفروع 🛒",
+          sublabel: `رصيدك الحالي: ${balance} ريال`,
+          canInteract: true,
+        };
+      }
+    }
+  }, [
+    aimHit,
+    droppedItems,
+    lemonPileCount,
+    heldItem,
+    carryLimit,
+    prep,
+    chopsRequired,
+    maxPitcherMl,
+    juicePerLemonMl,
+    cupSellPrice,
+    customers,
+    balance,
+  ]);
+
+  // Core Loop Interaction Handler (triggered by E, Left-Click while locked, or Mobile Interact button)
+  const handleTriggerInteract = useCallback(() => {
+    if (shopOpen || roomModalOpen || !interactTarget) return;
+
+    if (!interactTarget.canInteract) {
+      playGameSound("error", muted);
+      if (interactTarget.sublabel) {
+        pushToast(interactTarget.sublabel, "warn");
+      }
+      return;
+    }
+
+    switch (interactTarget.station) {
+      case "dropped_item": {
+        if (!interactTarget.droppedItemId) return;
+        const target = droppedItems.find((d) => d.id === interactTarget.droppedItemId);
+        if (!target) return;
+
+        if (heldItem.type === "none") {
+          setHeldItem({ type: target.itemType, count: target.count });
+          setDroppedItems((prev) => prev.filter((d) => d.id !== target.id));
+        } else if (heldItem.type === target.itemType && target.itemType !== "lemonade_cup") {
+          const roomLeft = Math.max(0, carryLimit - heldItem.count);
+          const take = Math.min(roomLeft, target.count);
+          if (take <= 0) return;
+          setHeldItem({ type: heldItem.type, count: heldItem.count + take });
+          const remaining = target.count - take;
+          setDroppedItems((prev) =>
+            remaining > 0
+              ? prev.map((d) => (d.id === target.id ? { ...d, count: remaining } : d))
+              : prev.filter((d) => d.id !== target.id)
+          );
+        }
+        playGameSound("pick", muted);
+        pushToast(`✋ التقطت ${getDroppedItemLabel(target)}`, "lemon");
+        break;
+      }
+
+      case "lemon_pile": {
+        if (lemonPileCount <= 0) {
+          setLemonPileCount(INITIAL_LEMON_PILE);
+          syncIfInRoom({ lemonPileCount: INITIAL_LEMON_PILE });
+          playGameSound("pick", muted);
+          pushToast("🍋 تم تجديد جبل الليمون (100 حبة)!", "lemon");
+          return;
+        }
+        const already = heldItem.type === "whole_lemon" ? heldItem.count : 0;
+        const canTake = Math.min(carryLimit - already, lemonPileCount);
+        if (canTake <= 0) return;
+
+        const nextPile = lemonPileCount - canTake;
+        setLemonPileCount(nextPile);
+        setHeldItem({ type: "whole_lemon", count: already + canTake });
+        syncIfInRoom({ lemonPileCount: nextPile });
+        playGameSound("pick", muted);
+        pushToast(`🍋 التقطت ${canTake} ليمونة`, "lemon");
+        break;
+      }
+
+      case "cutting_board": {
+        if (prep.boardWholeLemons === 0 && heldItem.type === "whole_lemon") {
+          const placed = heldItem.count;
+          setHeldItem({ type: "none", count: 0 });
+          setPrep((prev) => ({
+            ...prev,
+            boardWholeLemons: placed,
+            boardChopProgress: 0,
+          }));
+          playGameSound("pick", muted);
+          pushToast("تم وضع الليمون على اللوح — اضغط مجدداً للتقطيع!", "info");
+          return;
+        }
+
+        if (prep.boardWholeLemons > 0) {
+          setChopAnimNonce((n) => n + 1);
+          playGameSound("chop", muted);
+          const nextProgress = prep.boardChopProgress + 1;
+          if (nextProgress >= chopsRequired) {
+            const cutBatch = prep.boardWholeLemons;
+            setPrep((prev) => ({
+              ...prev,
+              boardWholeLemons: 0,
+              boardChopProgress: 0,
+            }));
+            setHeldItem({ type: "cut_lemon", count: cutBatch });
+            pushToast("🔪 تم التقطيع! اعصره الآن في الوعاء", "lemon");
+          } else {
+            setPrep((prev) => ({
+              ...prev,
+              boardChopProgress: nextProgress,
+            }));
+          }
+        }
+        break;
+      }
+
+      case "juicer": {
+        if (heldItem.type !== "cut_lemon" || heldItem.count <= 0) return;
+        const addedJuice = juicePerLemonMl;
+        const nextJuice = Math.min(maxPitcherMl, prep.pitcherJuiceMl + addedJuice);
+        const remainingCut = heldItem.count - 1;
+        setPrep((prev) => ({
+          ...prev,
+          pitcherJuiceMl: nextJuice,
+        }));
+        setHeldItem(
+          remainingCut > 0
+            ? { type: "cut_lemon", count: remainingCut }
+            : { type: "none", count: 0 }
+        );
+        playGameSound("squeeze", muted);
+        pushToast(`🫗 تم العصر (+${addedJuice} مل عصير طازج)`, "lemon");
+        break;
+      }
+
+      case "cups_station": {
+        if (prep.pitcherJuiceMl < CUP_JUICE_COST_ML) return;
+        setPrep((prev) => ({
+          ...prev,
+          pitcherJuiceMl: Math.max(0, prev.pitcherJuiceMl - CUP_JUICE_COST_ML),
+        }));
+        setHeldItem({ type: "lemonade_cup", count: 1 });
+        playGameSound("pour", muted);
+        pushToast("🥤 كوب عصير جاهز! سلّمه للزبون", "lemon");
+        break;
+      }
+
+      case "customer": {
+        if (heldItem.type !== "lemonade_cup" || !interactTarget.customerId) return;
+        const servedId = interactTarget.customerId;
+        const nextBalance = balance + cupSellPrice;
+        const nextCups = cupsServed + 1;
+
+        setHeldItem({ type: "none", count: 0 });
+        setBalance(nextBalance);
+        setCupsServed(nextCups);
+        setServedNonce((n) => n + 1);
+        setCustomers((prev) => prev.filter((c) => c.id !== servedId));
+        syncIfInRoom({ sharedBalance: nextBalance, cupsServed: nextCups });
+
+        playGameSound("coin", muted);
+        pushToast(`💰 تم تسليم العصير! +${cupSellPrice} ريال`, "gold");
+        break;
+      }
+
+      case "shop_corner": {
+        setShopOpen(true);
+        break;
+      }
+    }
+  }, [
+    shopOpen,
+    roomModalOpen,
+    interactTarget,
+    muted,
+    pushToast,
+    droppedItems,
+    lemonPileCount,
+    heldItem,
+    carryLimit,
+    prep,
+    chopsRequired,
+    juicePerLemonMl,
+    maxPitcherMl,
+    balance,
+    cupSellPrice,
+    cupsServed,
+    syncIfInRoom,
+  ]);
+
+  // Shop purchase handler
+  const handleBuyItem = useCallback(
+    (itemId: ShopItemId) => {
+      const item = getShopItem(itemId);
+      if (ownedUpgrades.includes(itemId)) return;
+      if (balance < item.price) {
+        playGameSound("error", muted);
+        pushToast(`ينقصك ${item.price - balance} ريال لشراء ${item.name}`, "warn");
+        return;
+      }
+
+      const nextBalance = balance - item.price;
+      const nextUpgrades: ShopItemId[] = [...ownedUpgrades, itemId];
+      setBalance(nextBalance);
+      setOwnedUpgrades(nextUpgrades);
+      syncIfInRoom({
+        sharedBalance: nextBalance,
+        ownedUpgrades: nextUpgrades,
+      });
+
+      playGameSound("buy", muted);
+      pushToast(`🎉 تم شراء ${item.name}!`, "gold");
+    },
+    [balance, ownedUpgrades, muted, pushToast, syncIfInRoom]
+  );
+
+  // Kiosk Level Upgrade (1 -> 5)
+  const handleUpgradeKiosk = useCallback(() => {
+    if (kioskLevel >= MAX_KIOSK_LEVEL) return;
+    const nextDef = getKioskLevelDef(kioskLevel + 1);
+    if (balance < nextDef.cost) {
+      playGameSound("error", muted);
+      pushToast(`ينقصك ${nextDef.cost - balance} ريال للترقية`, "warn");
+      return;
+    }
+
+    const nextBalance = balance - nextDef.cost;
+    const nextLevel = kioskLevel + 1;
+    setBalance(nextBalance);
+    setKioskLevel(nextLevel);
+    syncIfInRoom({ sharedBalance: nextBalance, kioskLevel: nextLevel });
+
+    playGameSound("buy", muted);
+    pushToast(`⛺ تمت ترقية الكشك إلى المستوى ${nextLevel}!`, "gold");
+  }, [kioskLevel, balance, muted, pushToast, syncIfInRoom]);
+
+  // Branch handlers
+  const handleUnlockBranch = useCallback(
+    (branchId: BranchId) => {
+      const def = getBranchDef(branchId);
+      const curr = branches[branchId];
+      if (curr.unlocked) return;
+      if (balance < def.openCost) {
+        playGameSound("error", muted);
+        pushToast(`ينقصك ${def.openCost - balance} ريال لفتح ${def.name}`, "warn");
+        return;
+      }
+
+      const nextBalance = balance - def.openCost;
+      const nextBranches: BranchesMap = {
+        ...branches,
+        [branchId]: { unlocked: true, level: 1, hasWorker: false },
+      };
+      setBalance(nextBalance);
+      setBranches(nextBranches);
+      syncIfInRoom({ sharedBalance: nextBalance, branches: nextBranches });
+
+      playGameSound("buy", muted);
+      pushToast(`🗺️ تم فتح ${def.name} في الحي!`, "gold");
+    },
+    [branches, balance, muted, pushToast, syncIfInRoom]
+  );
+
+  const handleUpgradeBranch = useCallback(
+    (branchId: BranchId) => {
+      const def = getBranchDef(branchId);
+      const curr = branches[branchId];
+      if (!curr.unlocked || curr.level >= MAX_BRANCH_LEVEL) return;
+      const cost = getBranchUpgradeCost(branchId, curr.level);
+      if (balance < cost) {
+        playGameSound("error", muted);
+        pushToast(`ينقصك ${cost - balance} ريال لترقية ${def.name}`, "warn");
+        return;
+      }
+
+      const nextBalance = balance - cost;
+      const nextBranches: BranchesMap = {
+        ...branches,
+        [branchId]: { ...curr, level: curr.level + 1 },
+      };
+      setBalance(nextBalance);
+      setBranches(nextBranches);
+      syncIfInRoom({ sharedBalance: nextBalance, branches: nextBranches });
+
+      playGameSound("buy", muted);
+      pushToast(`⬆️ تمت ترقية ${def.name} للمستوى ${curr.level + 1}!`, "gold");
+    },
+    [branches, balance, muted, pushToast, syncIfInRoom]
+  );
+
+  const handleHireBranchWorker = useCallback(
+    (branchId: BranchId) => {
+      const def = getBranchDef(branchId);
+      const curr = branches[branchId];
+      if (!curr.unlocked || curr.hasWorker) return;
+      if (balance < def.workerCost) {
+        playGameSound("error", muted);
+        pushToast(`ينقصك ${def.workerCost - balance} ريال لتعيين عامل`, "warn");
+        return;
+      }
+
+      const nextBalance = balance - def.workerCost;
+      const nextBranches: BranchesMap = {
+        ...branches,
+        [branchId]: { ...curr, hasWorker: true },
+      };
+      setBalance(nextBalance);
+      setBranches(nextBranches);
+      syncIfInRoom({ sharedBalance: nextBalance, branches: nextBranches });
+
+      playGameSound("buy", muted);
+      pushToast(`🧑‍🍳 تم تعيين عامل في ${def.name}!`, "gold");
+    },
+    [branches, balance, muted, pushToast, syncIfInRoom]
+  );
+
+  // Reset local progress back to fresh 0 SAR start
+  const handleResetSave = useCallback(() => {
+    clearLocalSave();
+    const freshBranches = createInitialBranches();
+    setBalance(0);
+    setCupsServed(0);
+    setLemonPileCount(INITIAL_LEMON_PILE);
+    setOwnedUpgrades([]);
+    setKioskLevel(1);
+    setBranches(freshBranches);
+    setHeldItem({ type: "none", count: 0 });
+    setDroppedItems([]);
+    setPrep({
+      boardWholeLemons: 0,
+      boardChopProgress: 0,
+      boardCutHalves: 0,
+      pitcherJuiceMl: 0,
+      readyCupsOnCounter: 0,
+    });
+    syncIfInRoom({
+      sharedBalance: 0,
+      cupsServed: 0,
+      lemonPileCount: INITIAL_LEMON_PILE,
+      ownedUpgrades: [],
+      kioskLevel: 1,
+      branches: freshBranches,
+    });
+    pushToast("🔄 تمت إعادة الضبط إلى البداية (0 ريال)", "info");
+  }, [pushToast, syncIfInRoom]);
+
+  // Room handlers
+  const handleCreateRoom = useCallback(async () => {
+    const res = await createRoom(getPlayerId(), playerName, {
+      balance,
+      cupsServed,
+      lemonPileCount,
+      ownedUpgrades,
+      kioskLevel,
+      branches,
+    });
+    if (res.ok && res.room) {
+      setRoom(res.room);
+      pushToast(`👥 تم إنشاء الغرفة #${res.room.code}`, "info");
+    }
+  }, [
+    getPlayerId,
+    playerName,
+    balance,
+    cupsServed,
+    lemonPileCount,
+    ownedUpgrades,
+    kioskLevel,
+    branches,
+    pushToast,
+  ]);
+
+  const handleJoinRoom = useCallback(
+    async (code: string): Promise<string | null> => {
+      const res = await joinRoom(code, getPlayerId(), playerName);
+      if (!res.ok || !res.room) {
+        return res.error ?? "تعذّر الانضمام للغرفة.";
+      }
+      setRoom(res.room);
+      setBalance(res.room.sharedBalance);
+      setCupsServed(res.room.cupsServed);
+      setLemonPileCount(res.room.lemonPileCount);
+      setOwnedUpgrades(res.room.ownedUpgrades);
+      setKioskLevel(res.room.kioskLevel);
+      setBranches(res.room.branches);
+      pushToast(`👥 انضممت إلى الغرفة #${res.room.code}`, "info");
+      return null;
+    },
+    [getPlayerId, playerName, pushToast]
+  );
+
+  const handleLeaveRoom = useCallback(async () => {
+    if (!room) return;
+    await leaveRoom(room.code, getPlayerId(), room.mode);
+    setRoom(null);
+    pushToast("غادرت الغرفة الجماعية", "info");
+  }, [room, getPlayerId, pushToast]);
+
+  const handleRequestLock = useCallback(() => {
+    void requestLandscapeFullscreen();
+    const el = document.getElementById("koshk-canvas-lock-trigger");
+    el?.click();
+  }, []);
+
+  const uiModalOpen = shopOpen || roomModalOpen || portraitBlocked;
+
+  return (
+    <main className="relative h-screen w-screen overflow-hidden bg-sky-400">
+      <GameScene
+        lemonPileCount={lemonPileCount}
+        prep={prep}
+        maxPitcherMl={maxPitcherMl}
+        kioskLevel={kioskLevel}
+        ownedUpgrades={ownedUpgrades}
+        branches={branches}
+        customers={customers}
+        droppedItems={droppedItems}
+        heldItem={heldItem}
+        moveSpeed={moveSpeed}
+        aimHit={aimHit}
+        uiModalOpen={uiModalOpen}
+        chopAnimNonce={chopAnimNonce}
+        servedNonce={servedNonce}
+        mobileInputRef={mobileInputRef}
+        dropPosRef={dropPosRef}
+        onAimChange={setAimHit}
+        onPointerLockChange={setPointerLocked}
+        onTriggerInteract={handleTriggerInteract}
+        onTriggerDrop={handleTriggerDrop}
+        onCustomerArrived={handleCustomerArrived}
+      />
+
+      <GameHUD
+        balance={balance}
+        cupsServed={cupsServed}
+        lemonPileCount={lemonPileCount}
+        maxPitcherMl={maxPitcherMl}
+        kioskLevel={kioskLevel}
+        openBranchesCount={openBranchesCount}
+        heldItem={heldItem}
+        carryLimit={carryLimit}
+        prep={prep}
+        interactTarget={interactTarget}
+        pointerLocked={pointerLocked}
+        uiModalOpen={uiModalOpen}
+        room={room}
+        muted={muted}
+        showMobileControls={showMobileControls}
+        toasts={toasts}
+        mobileInputRef={mobileInputRef}
+        onOpenShop={() => {
+          setRoomModalOpen(false);
+          setShopOpen(true);
+        }}
+        onOpenRoom={() => {
+          setShopOpen(false);
+          setRoomModalOpen(true);
+        }}
+        onToggleMute={() => setMuted((m) => !m)}
+        onToggleMobileControls={() => setShowMobileControls((v) => !v)}
+        onTriggerInteract={handleTriggerInteract}
+        onTriggerDrop={handleTriggerDrop}
+        onRequestLock={handleRequestLock}
+      />
+
+      <ShopModal
+        open={shopOpen}
+        balance={balance}
+        cupSellPrice={cupSellPrice}
+        ownedUpgrades={ownedUpgrades}
+        kioskLevel={kioskLevel}
+        branches={branches}
+        roomCode={room?.code ?? null}
+        onBuyItem={handleBuyItem}
+        onUpgradeKiosk={handleUpgradeKiosk}
+        onUnlockBranch={handleUnlockBranch}
+        onUpgradeBranch={handleUpgradeBranch}
+        onHireBranchWorker={handleHireBranchWorker}
+        onResetSave={handleResetSave}
+        onClose={() => setShopOpen(false)}
+      />
+
+      <RoomModal
+        open={roomModalOpen}
+        room={room}
+        playerName={playerName}
+        onPlayerNameChange={setPlayerName}
+        onCreateRoom={handleCreateRoom}
+        onJoinRoom={handleJoinRoom}
+        onLeaveRoom={handleLeaveRoom}
+        onClose={() => setRoomModalOpen(false)}
+      />
+
+      <MobileLandscapeGuard onBlockedChange={setPortraitBlocked} />
+    </main>
+  );
+}

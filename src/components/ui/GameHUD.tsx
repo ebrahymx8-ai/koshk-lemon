@@ -1,0 +1,530 @@
+"use client";
+
+import { useRef, useState } from "react";
+import {
+  CUP_JUICE_COST_ML,
+  INITIAL_LEMON_PILE,
+  MAX_ROOM_PLAYERS,
+} from "@/lib/shopCatalog";
+import { requestLandscapeFullscreen } from "@/components/ui/MobileLandscapeGuard";
+import type {
+  FloatingToast,
+  HeldItem,
+  InteractTarget,
+  MobileInputState,
+  PrepStationState,
+  RoomState,
+} from "@/types/game";
+
+interface GameHUDProps {
+  balance: number;
+  cupsServed: number;
+  lemonPileCount: number;
+  maxPitcherMl: number;
+  kioskLevel: number;
+  openBranchesCount: number;
+  heldItem: HeldItem;
+  carryLimit: number;
+  prep: PrepStationState;
+  interactTarget: InteractTarget | null;
+  pointerLocked: boolean;
+  uiModalOpen: boolean;
+  room: RoomState | null;
+  muted: boolean;
+  showMobileControls: boolean;
+  toasts: FloatingToast[];
+  mobileInputRef: React.MutableRefObject<MobileInputState>;
+  onOpenShop: () => void;
+  onOpenRoom: () => void;
+  onToggleMute: () => void;
+  onToggleMobileControls: () => void;
+  onTriggerInteract: () => void;
+  onTriggerDrop: () => void;
+  onRequestLock: () => void;
+}
+
+const LOOP_STEPS = [
+  { id: 1, title: "التقاط ليمون" },
+  { id: 2, title: "وضع على اللوح" },
+  { id: 3, title: "تقطيع" },
+  { id: 4, title: "عصر في الوعاء" },
+  { id: 5, title: "صب في كوب" },
+  { id: 6, title: "تسليم للزبون" },
+];
+
+function computeActiveStep(held: HeldItem, prep: PrepStationState): number {
+  if (held.type === "lemonade_cup") return 6;
+  if (prep.pitcherJuiceMl >= CUP_JUICE_COST_ML) return 5;
+  if (held.type === "cut_lemon") return 4;
+  if (prep.boardWholeLemons > 0) return 3;
+  if (held.type === "whole_lemon") return 2;
+  return 1;
+}
+
+function getTouchInteractLabel(target: InteractTarget | null): {
+  icon: string;
+  text: string;
+} {
+  if (!target || !target.canInteract) {
+    return { icon: "✋", text: "تفاعل" };
+  }
+  switch (target.station) {
+    case "lemon_pile":
+    case "dropped_item":
+      return { icon: "🍋", text: "التقاط" };
+    case "cutting_board":
+      return { icon: "🔪", text: "تقطيع" };
+    case "juicer":
+      return { icon: "🫗", text: "عصر" };
+    case "cups_station":
+      return { icon: "🥤", text: "صب" };
+    case "customer":
+      return { icon: "🤝", text: "تسليم" };
+    case "shop_corner":
+      return { icon: "🛒", text: "المتجر" };
+  }
+}
+
+function getHeldLabel(held: HeldItem, carryLimit: number): string {
+  switch (held.type) {
+    case "whole_lemon":
+      return `🍋 ليمون طازج (${held.count}/${carryLimit})`;
+    case "cut_lemon":
+      return `🔪 أنصاف ليمون مقطّع (${held.count})`;
+    case "lemonade_cup":
+      return `🥤 كوب عصير ليمون جاهز (${held.count})`;
+    default:
+      return "✋ اليد فارغة";
+  }
+}
+
+export function GameHUD({
+  balance,
+  cupsServed,
+  lemonPileCount,
+  maxPitcherMl,
+  kioskLevel,
+  openBranchesCount,
+  heldItem,
+  carryLimit,
+  prep,
+  interactTarget,
+  pointerLocked,
+  uiModalOpen,
+  room,
+  muted,
+  showMobileControls,
+  toasts,
+  mobileInputRef,
+  onOpenShop,
+  onOpenRoom,
+  onToggleMute,
+  onToggleMobileControls,
+  onTriggerInteract,
+  onTriggerDrop,
+  onRequestLock,
+}: GameHUDProps) {
+  const activeStep = computeActiveStep(heldItem, prep);
+  const lastTouchRef = useRef<{ x: number; y: number } | null>(null);
+  const joystickCenterRef = useRef<{ x: number; y: number } | null>(null);
+  const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({
+    x: 0,
+    y: 0,
+  });
+
+  const updateJoystickFromPoint = (clientX: number, clientY: number) => {
+    const center = joystickCenterRef.current;
+    if (!center) return;
+    const maxRadius = 38;
+    const rawDx = clientX - center.x;
+    const rawDy = clientY - center.y;
+    const dist = Math.hypot(rawDx, rawDy);
+    const clamped = Math.min(maxRadius, dist);
+    const angle = Math.atan2(rawDy, rawDx);
+    const nx = dist > 0.001 ? Math.cos(angle) * clamped : 0;
+    const ny = dist > 0.001 ? Math.sin(angle) * clamped : 0;
+
+    setKnobOffset({ x: nx, y: ny });
+
+    const deadzone = 12;
+    mobileInputRef.current.forward = ny < -deadzone;
+    mobileInputRef.current.backward = ny > deadzone;
+    mobileInputRef.current.left = nx < -deadzone;
+    mobileInputRef.current.right = nx > deadzone;
+  };
+
+  const resetJoystick = () => {
+    joystickCenterRef.current = null;
+    setKnobOffset({ x: 0, y: 0 });
+    mobileInputRef.current.forward = false;
+    mobileInputRef.current.backward = false;
+    mobileInputRef.current.left = false;
+    mobileInputRef.current.right = false;
+  };
+
+  const touchInteract = getTouchInteractLabel(interactTarget);
+
+  return (
+    <div
+      className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-3 sm:p-4"
+      dir="rtl"
+    >
+      {/* === TOP HUD & SLIM CORE LOOP STEPPER === */}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          {/* Right cluster (RTL start): Balance, Room & Stats */}
+          <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+            {/* Balance Card */}
+            <div className="flex items-center gap-2.5 rounded-2xl border-3 border-amber-400 bg-white/95 px-4 py-2 shadow-lg">
+              <span className="text-2xl">💰</span>
+              <div>
+                <div className="text-[11px] font-extrabold text-slate-500">
+                  {room ? `الرصيد المشترك • غرفة #${room.code}` : "الرصيد"}
+                </div>
+                <div className="text-xl font-black leading-none text-amber-600">
+                  {balance} ريال
+                </div>
+              </div>
+            </div>
+
+            {/* Lemon Pile, Pitcher, Kiosk Level & Branches Status */}
+            <div className="hidden items-center gap-2.5 rounded-2xl border-2 border-yellow-300 bg-white/90 px-3.5 py-2 text-xs font-extrabold text-slate-700 shadow md:flex">
+              <span>
+                🍋 الجبل: {lemonPileCount}/{INITIAL_LEMON_PILE}
+              </span>
+              <span className="text-slate-300">|</span>
+              <span>
+                🫗 الوعاء: {prep.pitcherJuiceMl}/{maxPitcherMl} مل
+              </span>
+              <span className="text-slate-300">|</span>
+              <span>⛺ كشك {kioskLevel}</span>
+              {openBranchesCount > 0 && (
+                <>
+                  <span className="text-slate-300">|</span>
+                  <span className="text-emerald-700">
+                    🗺️ فروع: {openBranchesCount}
+                  </span>
+                </>
+              )}
+              <span className="text-slate-300">|</span>
+              <span>🥤 مباع: {cupsServed}</span>
+            </div>
+          </div>
+
+          {/* Left cluster (RTL end): Shop Button, Online Room Button, Toggles */}
+          <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenShop}
+              className="flex cursor-pointer items-center gap-2 rounded-2xl border-3 border-amber-300 bg-gradient-to-b from-red-500 to-red-600 px-4 py-2 text-sm font-black text-white shadow-lg transition hover:brightness-110 active:scale-95"
+            >
+              <span>🛒</span>
+              <span>المتجر</span>
+              <kbd className="hidden rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
+                B
+              </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenRoom}
+              className="flex cursor-pointer items-center gap-2 rounded-2xl border-2 border-sky-300 bg-sky-600/95 px-3.5 py-2 text-sm font-black text-white shadow-lg transition hover:bg-sky-500 active:scale-95"
+            >
+              <span>👥</span>
+              <span>
+                {room
+                  ? `غرفة ${room.code} (${room.players.length}/${MAX_ROOM_PLAYERS})`
+                  : "غرفة أونلاين"}
+              </span>
+              <span
+                className={`h-2.5 w-2.5 rounded-full ${
+                  room?.mode === "firebase" ? "bg-emerald-300" : "bg-amber-300"
+                }`}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleMobileControls}
+              title="أزرار التحكم باللمس"
+              className={`cursor-pointer rounded-2xl border-2 px-3 py-2 text-sm font-black shadow transition ${
+                showMobileControls
+                  ? "border-emerald-300 bg-emerald-500 text-white"
+                  : "border-white/70 bg-white/90 text-slate-700 hover:bg-white"
+              }`}
+            >
+              📱
+            </button>
+
+            {showMobileControls && (
+              <button
+                type="button"
+                onClick={() => void requestLandscapeFullscreen()}
+                title="ملء الشاشة بالوضع الأفقي"
+                className="cursor-pointer rounded-2xl border-2 border-amber-300 bg-amber-400/95 px-3 py-2 text-sm font-black text-slate-950 shadow transition hover:bg-amber-300 active:scale-95"
+              >
+                ⛶
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onToggleMute}
+              title={muted ? "تشغيل الصوت" : "كتم الصوت"}
+              className="cursor-pointer rounded-2xl border-2 border-white/70 bg-white/90 px-3 py-2 text-sm font-black text-slate-700 shadow transition hover:bg-white"
+            >
+              {muted ? "🔇" : "🔊"}
+            </button>
+          </div>
+        </div>
+
+        {/* === CORE LOOP STEPPER (slim translucent bar directly below top HUD) === */}
+        <div className="mx-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-full border border-white/15 bg-slate-950/35 px-2.5 py-1 text-[10px] font-extrabold text-white/95 backdrop-blur-xs sm:text-[11px]">
+          {LOOP_STEPS.map((step, idx) => {
+            const isCurrent = step.id === activeStep;
+            const isDone = step.id < activeStep;
+            return (
+              <div key={step.id} className="flex items-center gap-1">
+                <span
+                  className={`rounded-full px-2 py-0.5 leading-tight transition ${
+                    isCurrent
+                      ? "bg-yellow-400/95 text-slate-950 shadow-sm"
+                      : isDone
+                        ? "bg-emerald-500/75 text-white"
+                        : "bg-white/10 text-white/75"
+                  }`}
+                >
+                  {step.id}. {step.title}
+                </span>
+                {idx < LOOP_STEPS.length - 1 && (
+                  <span className="text-white/45">←</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* === CENTER CROSSHAIR & INTERACTION PROMPT === */}
+      <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-center">
+        {/* Crosshair */}
+        <div
+          className={`flex items-center justify-center rounded-full border-2 transition-all duration-150 ${
+            interactTarget?.canInteract
+              ? "h-7 w-7 border-yellow-300 bg-yellow-300/25 shadow-[0_0_14px_rgba(253,224,71,0.9)]"
+              : interactTarget
+                ? "h-5 w-5 border-white/90 bg-white/15"
+                : "h-3.5 w-3.5 border-white/85 bg-black/25"
+          }`}
+        >
+          <div
+            className={`rounded-full ${
+              interactTarget?.canInteract
+                ? "h-2 w-2 bg-yellow-300"
+                : "h-1.5 w-1.5 bg-white"
+            }`}
+          />
+        </div>
+
+        {/* Interactive Contextual Prompt */}
+        {interactTarget && !uiModalOpen && (
+          <div className="mt-5 flex flex-col items-center gap-1">
+            <div
+              className={`rounded-2xl border-2 px-4 py-2 text-center shadow-xl backdrop-blur-sm ${
+                interactTarget.canInteract
+                  ? "border-yellow-300 bg-slate-950/85 text-white"
+                  : "border-white/30 bg-slate-900/75 text-slate-200"
+              }`}
+            >
+              <div className="flex items-center justify-center gap-2 text-sm font-black">
+                {interactTarget.canInteract && (
+                  <span className="rounded-lg bg-yellow-400 px-2 py-0.5 text-xs font-black text-slate-950">
+                    E / نقر
+                  </span>
+                )}
+                <span>{interactTarget.label}</span>
+              </div>
+              {interactTarget.sublabel && (
+                <div className="mt-0.5 text-xs font-bold text-amber-200">
+                  {interactTarget.sublabel}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Click-to-Lock Hint Banner when desktop pointer isn't locked */}
+        {!pointerLocked && !uiModalOpen && !showMobileControls && (
+          <button
+            type="button"
+            onClick={onRequestLock}
+            className="pointer-events-auto mt-8 cursor-pointer rounded-2xl border-2 border-yellow-300 bg-slate-950/80 px-5 py-2.5 text-sm font-black text-white shadow-2xl backdrop-blur-sm transition hover:bg-slate-900"
+          >
+            🖱️ انقر هنا لبدء التحكم بمنظور الشخص الأول • WASD للحركة • E أو نقر
+            للتفاعل • ESC لإظهار المؤشر
+          </button>
+        )}
+      </div>
+
+      {/* === FLOATING EARNINGS / ACTION TOASTS === */}
+      <div className="pointer-events-none fixed left-1/2 top-28 z-40 flex -translate-x-1/2 flex-col items-center gap-1.5">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`animate-bounce rounded-full border-2 px-4 py-1 text-sm font-black shadow-lg ${
+              t.tone === "gold"
+                ? "border-amber-300 bg-amber-400 text-slate-950"
+                : t.tone === "lemon"
+                  ? "border-yellow-200 bg-yellow-300 text-slate-950"
+                  : t.tone === "warn"
+                    ? "border-red-300 bg-red-500 text-white"
+                    : "border-sky-300 bg-sky-600 text-white"
+            }`}
+          >
+            {t.text}
+          </div>
+        ))}
+      </div>
+
+      {/* === LANDSCAPE MOBILE TOUCH CONTROLS (Joystick Left + Look Right + Thumb Actions) === */}
+      {showMobileControls && !uiModalOpen && (
+        <div dir="ltr" className="pointer-events-none fixed inset-0 z-20">
+          {/* Right half invisible camera look-drag pad (starts below top HUD to avoid overlap) */}
+          <div
+            className="pointer-events-auto fixed bottom-0 right-0 top-20 z-20 w-1/2 touch-none"
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              if (t) lastTouchRef.current = { x: t.clientX, y: t.clientY };
+            }}
+            onTouchMove={(e) => {
+              const t = e.touches[0];
+              if (!t || !lastTouchRef.current) return;
+              mobileInputRef.current.lookDeltaX += t.clientX - lastTouchRef.current.x;
+              mobileInputRef.current.lookDeltaY += t.clientY - lastTouchRef.current.y;
+              lastTouchRef.current = { x: t.clientX, y: t.clientY };
+            }}
+            onTouchEnd={() => {
+              lastTouchRef.current = null;
+            }}
+          />
+
+          {/* LEFT SIDE: Virtual Analog Movement Joystick */}
+          <div
+            className="pointer-events-auto fixed bottom-5 left-5 z-30 flex h-32 w-32 touch-none items-center justify-center rounded-full border-3 border-white/60 bg-slate-950/45 shadow-xl backdrop-blur-xs"
+            onTouchStart={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              joystickCenterRef.current = {
+                x: rect.left + rect.width / 2,
+                y: rect.top + rect.height / 2,
+              };
+              const t = e.touches[0];
+              if (t) updateJoystickFromPoint(t.clientX, t.clientY);
+            }}
+            onTouchMove={(e) => {
+              const t = e.touches[0];
+              if (t) updateJoystickFromPoint(t.clientX, t.clientY);
+            }}
+            onTouchEnd={resetJoystick}
+            onTouchCancel={resetJoystick}
+            onMouseDown={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              joystickCenterRef.current = {
+                x: rect.left + rect.width / 2,
+                y: rect.top + rect.height / 2,
+              };
+              updateJoystickFromPoint(e.clientX, e.clientY);
+            }}
+            onMouseMove={(e) => {
+              if (joystickCenterRef.current) {
+                updateJoystickFromPoint(e.clientX, e.clientY);
+              }
+            }}
+            onMouseUp={resetJoystick}
+            onMouseLeave={resetJoystick}
+            aria-label="عصا الحركة"
+          >
+            {/* Subtle directional guides */}
+            <span className="pointer-events-none absolute top-2 text-[10px] font-black text-white/55">
+              ▲
+            </span>
+            <span className="pointer-events-none absolute bottom-2 text-[10px] font-black text-white/55">
+              ▼
+            </span>
+            <span className="pointer-events-none absolute left-2.5 text-[10px] font-black text-white/55">
+              ◀
+            </span>
+            <span className="pointer-events-none absolute right-2.5 text-[10px] font-black text-white/55">
+              ▶
+            </span>
+
+            {/* Draggable Joystick Knob */}
+            <div
+              className="pointer-events-none h-13 w-13 rounded-full border-3 border-yellow-200 bg-yellow-400/95 shadow-lg"
+              style={{
+                transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
+              }}
+            />
+          </div>
+
+          {/* RIGHT SIDE: Thumb-Reach Action Cluster (Interact + Conditional Drop) */}
+          <div className="pointer-events-auto fixed bottom-5 right-5 z-30 flex items-end gap-3">
+            {heldItem.type !== "none" && (
+              <button
+                type="button"
+                onClick={onTriggerDrop}
+                className="flex h-16 w-16 flex-col items-center justify-center rounded-full border-3 border-amber-200 bg-orange-500/95 text-center text-xs font-black text-white shadow-xl active:scale-95"
+                aria-label="ترك العنصر"
+              >
+                <span className="text-base leading-none">⬇️</span>
+                <span>ترك</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onTriggerInteract}
+              className={`flex h-20 w-20 flex-col items-center justify-center rounded-full border-4 text-center text-xs font-black text-white shadow-xl transition active:scale-95 ${
+                interactTarget?.canInteract
+                  ? "border-yellow-200 bg-emerald-500/95 ring-4 ring-yellow-300/40"
+                  : "border-white/70 bg-emerald-600/85"
+              }`}
+              aria-label={touchInteract.text}
+            >
+              <span className="text-xl leading-none">{touchInteract.icon}</span>
+              <span className="mt-0.5">{touchInteract.text}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* === BOTTOM BAR: Held Item (+ Drop Button on Desktop) & Quick Controls === */}
+      <div
+        className={`flex items-end gap-2 ${
+          showMobileControls ? "justify-center" : "justify-between"
+        }`}
+      >
+        <div className="pointer-events-auto flex items-center gap-2">
+          <div className="rounded-2xl border-3 border-yellow-300 bg-white/95 px-3.5 py-1.5 text-xs font-black text-slate-900 shadow-lg sm:px-4 sm:py-2 sm:text-sm">
+            {getHeldLabel(heldItem, carryLimit)}
+          </div>
+          {heldItem.type !== "none" && !showMobileControls && (
+            <button
+              type="button"
+              onClick={onTriggerDrop}
+              className="cursor-pointer rounded-2xl border-2 border-orange-300 bg-orange-500/95 px-3 py-2 text-xs font-black text-white shadow-lg transition hover:bg-orange-600 active:scale-95"
+              title="ترك العنصر على الأرض (Q أو G)"
+            >
+              ⬇️ ترك <kbd className="rounded bg-black/20 px-1 font-mono">Q</kbd>
+            </button>
+          )}
+        </div>
+
+        {!showMobileControls && (
+          <div className="hidden rounded-2xl bg-slate-950/60 px-3.5 py-2 text-xs font-bold text-white/90 backdrop-blur-xs sm:block">
+            WASD حركة • E / نقر تفاعل • Q / G ترك • B المتجر • M الغرفة
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

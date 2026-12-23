@@ -1,0 +1,12 @@
+{
+  "name": "كشك ليمون 3D | Koshk Lemon",
+  "short_name": "كشك ليمون",
+  "description": "لعبة كشك ليمون ثلاثية الأبعاد بمنظور الشخص الأول بأسلوب كرتوني مبهج.",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#38bdf8",
+  "theme_color": "#ef4444",
+  "lang": "ar",
+  "dir": "rtl"
+}

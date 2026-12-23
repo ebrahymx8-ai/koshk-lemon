@@ -1,0 +1,461 @@
+"use client";
+
+import { useState } from "react";
+import {
+  BRANCH_DEFINITIONS,
+  KIOSK_LEVELS,
+  MAX_BRANCH_LEVEL,
+  MAX_KIOSK_LEVEL,
+  SHOP_CATEGORY_LABELS,
+  SHOP_ITEMS,
+  getBranchIncomePerTick,
+  getBranchUpgradeCost,
+} from "@/lib/shopCatalog";
+import type {
+  BranchId,
+  BranchesMap,
+  ShopCategory,
+  ShopItemId,
+} from "@/types/game";
+
+type ShopTab = ShopCategory | "kiosk" | "branches";
+
+interface ShopModalProps {
+  open: boolean;
+  balance: number;
+  cupSellPrice: number;
+  ownedUpgrades: ShopItemId[];
+  kioskLevel: number;
+  branches: BranchesMap;
+  roomCode: string | null;
+  onBuyItem: (itemId: ShopItemId) => void;
+  onUpgradeKiosk: () => void;
+  onUnlockBranch: (branchId: BranchId) => void;
+  onUpgradeBranch: (branchId: BranchId) => void;
+  onHireBranchWorker: (branchId: BranchId) => void;
+  onResetSave: () => void;
+  onClose: () => void;
+}
+
+const SHOP_TABS: Array<{ id: ShopTab; label: string; icon: string }> = [
+  { id: "gathering", ...SHOP_CATEGORY_LABELS.gathering },
+  { id: "prep", ...SHOP_CATEGORY_LABELS.prep },
+  { id: "addons", ...SHOP_CATEGORY_LABELS.addons },
+  { id: "staff", ...SHOP_CATEGORY_LABELS.staff },
+  { id: "marketing", ...SHOP_CATEGORY_LABELS.marketing },
+  { id: "kiosk", label: "ترقيات الكشك", icon: "⛺" },
+  { id: "branches", label: "الفروع", icon: "🗺️" },
+];
+
+export function ShopModal({
+  open,
+  balance,
+  cupSellPrice,
+  ownedUpgrades,
+  kioskLevel,
+  branches,
+  roomCode,
+  onBuyItem,
+  onUpgradeKiosk,
+  onUnlockBranch,
+  onUpgradeBranch,
+  onHireBranchWorker,
+  onResetSave,
+  onClose,
+}: ShopModalProps) {
+  const [activeTab, setActiveTab] = useState<ShopTab>("gathering");
+
+  if (!open) return null;
+
+  const visibleItems =
+    activeTab !== "kiosk" && activeTab !== "branches"
+      ? SHOP_ITEMS.filter((item) => item.category === activeTab)
+      : [];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm sm:p-4"
+      dir="rtl"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border-4 border-amber-400 bg-gradient-to-b from-amber-50 to-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Red & white striped cartoon header */}
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 border-b-4 border-red-600 px-5 py-3.5 text-white"
+          style={{
+            backgroundImage:
+              "repeating-linear-gradient(90deg, #ef4444 0px, #ef4444 26px, #dc2626 26px, #dc2626 52px)",
+          }}
+        >
+          <div>
+            <h2 className="text-xl font-black tracking-tight drop-shadow sm:text-2xl">
+              🛒 متجر كشك الليمون
+            </h2>
+            <p className="text-xs font-bold text-amber-100 sm:text-sm">
+              المتجر مفتوح من البداية • سعر بيع الكوب الآن:{" "}
+              <span className="font-black text-yellow-200">{cupSellPrice} ريال</span>
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <div className="rounded-2xl border-2 border-amber-300 bg-amber-400 px-3.5 py-1.5 text-center text-slate-950 shadow">
+              <div className="text-[11px] font-extrabold leading-tight">
+                {roomCode ? `رصيد الغرفة #${roomCode}` : "رصيدك الحالي"}
+              </div>
+              <div className="text-lg font-black leading-tight">{balance} ريال</div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-2 border-white/80 bg-white/20 text-xl font-black text-white transition hover:bg-white/30"
+              aria-label="إغلاق المتجر"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+
+        {/* Category Tabs */}
+        <div className="flex flex-wrap gap-1.5 border-b border-amber-200 bg-amber-100/70 px-4 py-2.5">
+          {SHOP_TABS.map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-black transition sm:text-sm ${
+                  isActive
+                    ? "bg-red-500 text-white shadow"
+                    : "bg-white/90 text-slate-700 hover:bg-white"
+                }`}
+              >
+                <span>{tab.icon}</span>
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Scrollable Content Body */}
+        <div className="flex-1 space-y-3 overflow-y-auto p-4 sm:p-5">
+          {/* === STANDARD SHOP CATEGORIES === */}
+          {activeTab !== "kiosk" &&
+            activeTab !== "branches" &&
+            visibleItems.map((item) => {
+              const isOwned = ownedUpgrades.includes(item.id);
+              const missing = Math.max(0, item.price - balance);
+              const canAfford = !isOwned && balance >= item.price;
+
+              return (
+                <div
+                  key={item.id}
+                  className={`flex flex-col justify-between gap-3 rounded-2xl border-2 p-3.5 transition sm:flex-row sm:items-center ${
+                    isOwned
+                      ? "border-emerald-400 bg-emerald-50/90"
+                      : canAfford
+                        ? "border-amber-300 bg-white shadow-sm hover:border-amber-400"
+                        : "border-slate-200 bg-slate-50/90"
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <div
+                      className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-2xl shadow-inner"
+                      style={{ backgroundColor: `${item.accent}22` }}
+                    >
+                      {item.icon}
+                    </div>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-base font-black text-slate-900">
+                          {item.name}
+                        </h3>
+                        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800">
+                          {item.effectLabel}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs font-medium text-slate-600 sm:text-sm">
+                        {item.description}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 flex-col items-stretch sm:items-end">
+                    {isOwned ? (
+                      <span className="inline-flex items-center justify-center rounded-xl bg-emerald-500 px-4 py-2 text-xs font-black text-white shadow sm:text-sm">
+                        ✓ تم الشراء
+                      </span>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={!canAfford}
+                          onClick={() => onBuyItem(item.id)}
+                          className={`rounded-xl px-4 py-2 text-xs font-black shadow transition sm:text-sm ${
+                            canAfford
+                              ? "cursor-pointer bg-gradient-to-b from-emerald-400 to-emerald-600 text-white hover:brightness-105 active:scale-95"
+                              : "cursor-not-allowed bg-slate-300 text-slate-600"
+                          }`}
+                        >
+                          {canAfford
+                            ? `شراء بـ ${item.price} ريال`
+                            : `غير قابل للشراء (${item.price} ريال)`}
+                        </button>
+                        {!canAfford && (
+                          <span className="mt-1 text-center text-[11px] font-extrabold text-red-600 sm:text-left">
+                            المطلوب {item.price} ريال • ينقصك {missing} ريال
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+          {/* === KIOSK UPGRADES TAB (Levels 1 -> 5) === */}
+          {activeTab === "kiosk" && (
+            <div className="space-y-3">
+              <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-3.5 text-sm font-extrabold text-amber-950">
+                ⛺ مستوى الكشك الحالي:{" "}
+                <span className="text-red-600">
+                  المستوى {kioskLevel} / {MAX_KIOSK_LEVEL}
+                </span>{" "}
+                — كل ترقية تطور شكل الكشك ثلاثي الأبعاد وترفع السعة وقيمة البيع!
+              </div>
+
+              {KIOSK_LEVELS.map((lvl) => {
+                const isUnlocked = kioskLevel >= lvl.level;
+                const isNext = lvl.level === kioskLevel + 1;
+                const missing = Math.max(0, lvl.cost - balance);
+                const canUpgrade = isNext && balance >= lvl.cost;
+
+                return (
+                  <div
+                    key={lvl.level}
+                    className={`flex flex-col justify-between gap-3 rounded-2xl border-2 p-4 sm:flex-row sm:items-center ${
+                      isUnlocked
+                        ? "border-emerald-400 bg-emerald-50/90"
+                        : isNext
+                          ? "border-amber-400 bg-white shadow-sm"
+                          : "border-slate-200 bg-slate-50/80 opacity-85"
+                    }`}
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-base font-black text-slate-900">
+                          {lvl.name}
+                        </h3>
+                        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800">
+                          {lvl.effectLabel}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs font-medium text-slate-600 sm:text-sm">
+                        {lvl.description}
+                      </p>
+                    </div>
+
+                    <div className="flex shrink-0 flex-col items-stretch sm:items-end">
+                      {isUnlocked ? (
+                        <span className="inline-flex items-center justify-center rounded-xl bg-emerald-500 px-4 py-2 text-xs font-black text-white shadow sm:text-sm">
+                          ✓ مفتوح
+                        </span>
+                      ) : isNext ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={!canUpgrade}
+                            onClick={onUpgradeKiosk}
+                            className={`rounded-xl px-4 py-2 text-xs font-black shadow transition sm:text-sm ${
+                              canUpgrade
+                                ? "cursor-pointer bg-gradient-to-b from-amber-400 to-orange-500 text-slate-950 hover:brightness-105 active:scale-95"
+                                : "cursor-not-allowed bg-slate-300 text-slate-600"
+                            }`}
+                          >
+                            {canUpgrade
+                              ? `ترقية بـ ${lvl.cost} ريال`
+                              : `غير كافٍ (${lvl.cost} ريال)`}
+                          </button>
+                          {!canUpgrade && (
+                            <span className="mt-1 text-center text-[11px] font-extrabold text-red-600 sm:text-left">
+                              ينقصك {missing} ريال للترقية
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="rounded-xl bg-slate-200 px-3.5 py-2 text-center text-xs font-black text-slate-500">
+                          يتطلب المستوى {lvl.level - 1} ({lvl.cost} ريال)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* === BRANCHES TAB === */}
+          {activeTab === "branches" && (
+            <div className="space-y-3">
+              <div className="rounded-2xl border-2 border-sky-300 bg-sky-50 p-3.5 text-xs font-extrabold text-sky-950 sm:text-sm">
+                🗺️ افتح فروعاً جديدة على امتداد الشارع والحي! كل فرع مفتوح يظهر
+                في العالم 3D ويدرّ دخلاً تلقائياً مستمراً إلى رصيدك المشترك.
+              </div>
+
+              {BRANCH_DEFINITIONS.map((def) => {
+                const bState = branches[def.id];
+                const income = getBranchIncomePerTick(def.id, bState);
+                const missingOpen = Math.max(0, def.openCost - balance);
+                const canOpen = !bState.unlocked && balance >= def.openCost;
+                const upgradeCost = getBranchUpgradeCost(def.id, bState.level);
+                const canUpgrade =
+                  bState.unlocked &&
+                  bState.level < MAX_BRANCH_LEVEL &&
+                  balance >= upgradeCost;
+                const canHireWorker =
+                  bState.unlocked && !bState.hasWorker && balance >= def.workerCost;
+
+                return (
+                  <div
+                    key={def.id}
+                    className={`rounded-2xl border-2 p-4 ${
+                      bState.unlocked
+                        ? "border-emerald-400 bg-emerald-50/75"
+                        : "border-slate-200 bg-white"
+                    }`}
+                  >
+                    <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                      <div className="flex items-start gap-3">
+                        <div
+                          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-2xl shadow-inner"
+                          style={{ backgroundColor: `${def.accent}22` }}
+                        >
+                          {def.icon}
+                        </div>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-base font-black text-slate-900">
+                              {def.name}
+                            </h3>
+                            {bState.unlocked ? (
+                              <span className="rounded-full bg-emerald-500 px-2.5 py-0.5 text-[11px] font-black text-white">
+                                مستوى {bState.level}/{MAX_BRANCH_LEVEL} • +{income}{" "}
+                                ريال / 6ث
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800">
+                                دخل مبدئي: +{def.baseIncomePerTick} ريال / 6ث
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-xs font-medium text-slate-600 sm:text-sm">
+                            {def.description}
+                          </p>
+                        </div>
+                      </div>
+
+                      {!bState.unlocked && (
+                        <div className="flex shrink-0 flex-col items-stretch sm:items-end">
+                          <button
+                            type="button"
+                            disabled={!canOpen}
+                            onClick={() => onUnlockBranch(def.id)}
+                            className={`rounded-xl px-4 py-2 text-xs font-black shadow transition sm:text-sm ${
+                              canOpen
+                                ? "cursor-pointer bg-gradient-to-b from-emerald-400 to-emerald-600 text-white hover:brightness-105 active:scale-95"
+                                : "cursor-not-allowed bg-slate-300 text-slate-600"
+                            }`}
+                          >
+                            {canOpen
+                              ? `فتح الفرع (${def.openCost} ريال)`
+                              : `غير كافٍ (${def.openCost} ريال)`}
+                          </button>
+                          {!canOpen && (
+                            <span className="mt-1 text-center text-[11px] font-extrabold text-red-600 sm:text-left">
+                              ينقصك {missingOpen} ريال للفتح
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Branch Management Controls when Unlocked */}
+                    {bState.unlocked && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-emerald-200 pt-3">
+                        {bState.level < MAX_BRANCH_LEVEL ? (
+                          <button
+                            type="button"
+                            disabled={!canUpgrade}
+                            onClick={() => onUpgradeBranch(def.id)}
+                            className={`rounded-xl px-3.5 py-1.5 text-xs font-black shadow transition ${
+                              canUpgrade
+                                ? "cursor-pointer bg-amber-400 text-slate-950 hover:bg-amber-300"
+                                : "cursor-not-allowed bg-slate-200 text-slate-500"
+                            }`}
+                          >
+                            {canUpgrade
+                              ? `⬆️ ترقية للمستوى ${bState.level + 1} (${upgradeCost} ريال)`
+                              : `ترقية (${upgradeCost} ريال • ينقصك ${Math.max(0, upgradeCost - balance)} ريال)`}
+                          </button>
+                        ) : (
+                          <span className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white">
+                            ★ أقصى مستوى
+                          </span>
+                        )}
+
+                        {bState.hasWorker ? (
+                          <span className="rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-black text-white">
+                            🧑‍🍳 عامل الفرع نشط (×1.85 دخل)
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!canHireWorker}
+                            onClick={() => onHireBranchWorker(def.id)}
+                            className={`rounded-xl px-3.5 py-1.5 text-xs font-black shadow transition ${
+                              canHireWorker
+                                ? "cursor-pointer bg-sky-600 text-white hover:bg-sky-500"
+                                : "cursor-not-allowed bg-slate-200 text-slate-500"
+                            }`}
+                          >
+                            {canHireWorker
+                              ? `🧑‍🍳 تعيين عامل للفرع (${def.workerCost} ريال)`
+                              : `تعيين عامل (${def.workerCost} ريال • ينقصك ${Math.max(0, def.workerCost - balance)} ريال)`}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200 bg-amber-50/80 px-5 py-3 text-xs font-bold text-slate-600">
+          <span>💾 يتم حفظ رصيدك ومشترياتك ومستوى الكشك والفروع محلياً تلقائياً</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onResetSave}
+              className="cursor-pointer rounded-xl bg-red-100 px-3 py-1.5 font-extrabold text-red-700 hover:bg-red-200"
+            >
+              إعادة ضبط (0 ريال)
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="cursor-pointer rounded-xl bg-slate-900 px-4 py-1.5 font-extrabold text-white hover:bg-slate-800"
+            >
+              عودة للعب
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

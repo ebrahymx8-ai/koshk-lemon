@@ -1,0 +1,178 @@
+export type ShopCategory =
+  | "gathering"
+  | "prep"
+  | "addons"
+  | "staff"
+  | "marketing";
+
+export type ShopItemId =
+  // Gathering tools
+  | "scoop"
+  | "medium_basket"
+  | "transport_cart"
+  | "double_scoop"
+  // Prep equipment
+  | "cutting_board"
+  | "fast_knives"
+  | "manual_juicer"
+  | "electric_juicer"
+  | "ice_mint_blender"
+  | "auto_cup_dispenser"
+  // Juice add-ons
+  | "addon_ice"
+  | "addon_mint"
+  | "addon_honey"
+  | "addon_luxury_bottles"
+  // Staff
+  | "worker_gatherer"
+  | "worker_prep"
+  | "worker_cashier"
+  | "worker_manager"
+  // Marketing
+  | "neon_sign"
+  | "loudspeaker"
+  | "promo_campaign";
+
+export interface ShopItem {
+  id: ShopItemId;
+  category: ShopCategory;
+  name: string;
+  description: string;
+  price: number;
+  icon: string;
+  accent: string;
+  effectLabel: string;
+}
+
+export type BranchId = "north_street" | "east_district" | "station_branch";
+
+export interface BranchDefinition {
+  id: BranchId;
+  name: string;
+  description: string;
+  openCost: number;
+  baseUpgradeCost: number;
+  workerCost: number;
+  baseIncomePerTick: number;
+  icon: string;
+  accent: string;
+  worldPosition: [number, number, number];
+  rotationY: number;
+}
+
+export interface BranchRuntimeState {
+  unlocked: boolean;
+  level: number; // 1..5 when unlocked
+  hasWorker: boolean;
+}
+
+export type BranchesMap = Record<BranchId, BranchRuntimeState>;
+
+export interface KioskLevelDefinition {
+  level: number;
+  name: string;
+  description: string;
+  cost: number;
+  priceBonus: number;
+  pitcherBonusMl: number;
+  carryBonus: number;
+  patienceBonusSec: number;
+  effectLabel: string;
+}
+
+export type HeldItemType = "none" | "whole_lemon" | "cut_lemon" | "lemonade_cup";
+
+export interface HeldItem {
+  type: HeldItemType;
+  count: number;
+}
+
+export interface DroppedItem {
+  id: string;
+  itemType: Exclude<HeldItemType, "none">;
+  count: number;
+  position: [number, number, number];
+  droppedAt: number;
+}
+
+export type StationId =
+  | "lemon_pile"
+  | "cutting_board"
+  | "juicer"
+  | "cups_station"
+  | "customer"
+  | "shop_corner"
+  | "dropped_item";
+
+export interface InteractTarget {
+  station: StationId;
+  label: string;
+  sublabel?: string;
+  canInteract: boolean;
+  customerId?: string;
+  droppedItemId?: string;
+}
+
+export interface PrepStationState {
+  boardWholeLemons: number;
+  boardChopProgress: number;
+  boardCutHalves: number;
+  pitcherJuiceMl: number;
+  readyCupsOnCounter: number;
+}
+
+export interface RoomPlayer {
+  id: string;
+  name: string;
+  color: string;
+  joinedAt: number;
+}
+
+export interface RoomState {
+  code: string;
+  mode: "firebase" | "local";
+  sharedBalance: number;
+  cupsServed: number;
+  lemonPileCount: number;
+  ownedUpgrades: ShopItemId[];
+  kioskLevel: number;
+  branches: BranchesMap;
+  players: RoomPlayer[];
+  updatedAt: number;
+}
+
+export interface LocalSaveSnapshot {
+  balance: number;
+  cupsServed: number;
+  lemonPileCount: number;
+  ownedUpgrades: ShopItemId[];
+  kioskLevel: number;
+  branches: BranchesMap;
+}
+
+export interface FloatingToast {
+  id: number;
+  text: string;
+  tone: "gold" | "lemon" | "info" | "warn";
+}
+
+export interface CustomerOrderInfo {
+  id: string;
+  name: string;
+  shirtColor: string;
+  slotIndex: number;
+  patience: number; // 0..1
+  maxPatienceSec: number;
+  arrived: boolean;
+  status: "waiting" | "leaving_angry";
+  tipBonus: number;
+}
+
+export interface MobileInputState {
+  forward: boolean;
+  backward: boolean;
+  left: boolean;
+  right: boolean;
+  lookDeltaX: number;
+  lookDeltaY: number;
+}

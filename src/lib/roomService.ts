@@ -1,0 +1,431 @@
+import {
+  doc,
+  getDoc,
+  onSnapshot,
+  runTransaction,
+  setDoc,
+  type Unsubscribe,
+} from "firebase/firestore";
+import { getFirebaseDb, isFirebaseConfigured } from "@/lib/firebase";
+import {
+  INITIAL_LEMON_PILE,
+  MAX_ROOM_PLAYERS,
+  createInitialBranches,
+} from "@/lib/shopCatalog";
+import type {
+  BranchesMap,
+  LocalSaveSnapshot,
+  RoomPlayer,
+  RoomState,
+  ShopItemId,
+} from "@/types/game";
+
+const LOCAL_STORAGE_PREFIX = "koshk-lemon-room:";
+const LOCAL_SAVE_KEY = "koshk-lemon-local-save-v2";
+const BROADCAST_CHANNEL_NAME = "koshk-lemon-rooms-v1";
+const PLAYER_COLORS = ["#ef4444", "#3b82f6", "#10b981"];
+
+export function generateRoomCode(): string {
+  return String(Math.floor(1000 + Math.random() * 9000));
+}
+
+export function createLocalPlayerId(): string {
+  return `p-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function normalizeBranches(input?: Partial<BranchesMap>): BranchesMap {
+  const base = createInitialBranches();
+  if (!input) return base;
+  return {
+    north_street: { ...base.north_street, ...(input.north_street ?? {}) },
+    east_district: { ...base.east_district, ...(input.east_district ?? {}) },
+    station_branch: { ...base.station_branch, ...(input.station_branch ?? {}) },
+  };
+}
+
+export function readLocalSave(): LocalSaveSnapshot | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_SAVE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalSaveSnapshot>;
+    return {
+      balance: typeof parsed.balance === "number" ? Math.max(0, parsed.balance) : 0,
+      cupsServed: typeof parsed.cupsServed === "number" ? Math.max(0, parsed.cupsServed) : 0,
+      lemonPileCount:
+        typeof parsed.lemonPileCount === "number"
+          ? Math.max(0, Math.min(INITIAL_LEMON_PILE, parsed.lemonPileCount))
+          : INITIAL_LEMON_PILE,
+      ownedUpgrades: Array.isArray(parsed.ownedUpgrades) ? parsed.ownedUpgrades : [],
+      kioskLevel:
+        typeof parsed.kioskLevel === "number"
+          ? Math.max(1, Math.min(5, parsed.kioskLevel))
+          : 1,
+      branches: normalizeBranches(parsed.branches),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writeLocalSave(snapshot: LocalSaveSnapshot): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(LOCAL_SAVE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function clearLocalSave(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(LOCAL_SAVE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+function normalizeRoom(raw: RoomState): RoomState {
+  return {
+    ...raw,
+    kioskLevel: typeof raw.kioskLevel === "number" ? raw.kioskLevel : 1,
+    branches: normalizeBranches(raw.branches),
+    ownedUpgrades: Array.isArray(raw.ownedUpgrades) ? raw.ownedUpgrades : [],
+  };
+}
+
+function readLocalRoom(code: string): RoomState | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_STORAGE_PREFIX}${code}`);
+    if (!raw) return null;
+    return normalizeRoom(JSON.parse(raw) as RoomState);
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalRoom(room: RoomState): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      `${LOCAL_STORAGE_PREFIX}${room.code}`,
+      JSON.stringify(room)
+    );
+    if ("BroadcastChannel" in window) {
+      const channel = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+      channel.postMessage({ type: "room-update", code: room.code, room });
+      channel.close();
+    }
+  } catch {
+    // Ignore storage quota errors in private mode
+  }
+}
+
+export interface RoomActionResult {
+  ok: boolean;
+  room?: RoomState;
+  error?: string;
+}
+
+export async function createRoom(
+  playerId: string,
+  playerName: string,
+  seedState?: {
+    balance: number;
+    cupsServed: number;
+    lemonPileCount: number;
+    ownedUpgrades: ShopItemId[];
+    kioskLevel: number;
+    branches: BranchesMap;
+  }
+): Promise<RoomActionResult> {
+  const code = generateRoomCode();
+  const now = Date.now();
+  const host: RoomPlayer = {
+    id: playerId,
+    name: playerName.trim() || "بائع الليمون 1",
+    color: PLAYER_COLORS[0],
+    joinedAt: now,
+  };
+
+  const initialRoom: RoomState = {
+    code,
+    mode: isFirebaseConfigured ? "firebase" : "local",
+    sharedBalance: seedState?.balance ?? 0,
+    cupsServed: seedState?.cupsServed ?? 0,
+    lemonPileCount: seedState?.lemonPileCount ?? INITIAL_LEMON_PILE,
+    ownedUpgrades: seedState?.ownedUpgrades ?? [],
+    kioskLevel: seedState?.kioskLevel ?? 1,
+    branches: normalizeBranches(seedState?.branches),
+    players: [host],
+    updatedAt: now,
+  };
+
+  const db = getFirebaseDb();
+  if (db) {
+    try {
+      const ref = doc(db, "rooms", code);
+      await setDoc(ref, initialRoom);
+      return { ok: true, room: initialRoom };
+    } catch {
+      const fallbackRoom: RoomState = { ...initialRoom, mode: "local" };
+      writeLocalRoom(fallbackRoom);
+      return { ok: true, room: fallbackRoom };
+    }
+  }
+
+  writeLocalRoom(initialRoom);
+  return { ok: true, room: initialRoom };
+}
+
+export async function joinRoom(
+  codeInput: string,
+  playerId: string,
+  playerName: string
+): Promise<RoomActionResult> {
+  const code = codeInput.replace(/\D/g, "").slice(0, 4);
+  if (code.length !== 4) {
+    return { ok: false, error: "أدخل رمز غرفة مكون من 4 أرقام." };
+  }
+
+  const db = getFirebaseDb();
+  if (db) {
+    try {
+      const ref = doc(db, "rooms", code);
+      const updated = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) {
+          throw new Error("NOT_FOUND");
+        }
+        const data = normalizeRoom(snap.data() as RoomState);
+        const players = Array.isArray(data.players) ? [...data.players] : [];
+        const existingIdx = players.findIndex((p) => p.id === playerId);
+        if (existingIdx === -1) {
+          if (players.length >= MAX_ROOM_PLAYERS) {
+            throw new Error("ROOM_FULL");
+          }
+          players.push({
+            id: playerId,
+            name: playerName.trim() || `بائع الليمون ${players.length + 1}`,
+            color: PLAYER_COLORS[players.length % PLAYER_COLORS.length],
+            joinedAt: Date.now(),
+          });
+        }
+        const nextRoom: RoomState = {
+          ...data,
+          mode: "firebase",
+          players,
+          updatedAt: Date.now(),
+        };
+        tx.set(ref, nextRoom);
+        return nextRoom;
+      });
+      return { ok: true, room: updated };
+    } catch (err) {
+      if (err instanceof Error && err.message === "NOT_FOUND") {
+        return { ok: false, error: "لم يتم العثور على غرفة بهذا الرمز." };
+      }
+      if (err instanceof Error && err.message === "ROOM_FULL") {
+        return { ok: false, error: "الغرفة ممتلئة (الحد الأقصى 3 لاعبين)." };
+      }
+    }
+  }
+
+  const existing = readLocalRoom(code);
+  if (!existing) {
+    const demoRoom: RoomState = {
+      code,
+      mode: "local",
+      sharedBalance: 0,
+      cupsServed: 0,
+      lemonPileCount: INITIAL_LEMON_PILE,
+      ownedUpgrades: [],
+      kioskLevel: 1,
+      branches: createInitialBranches(),
+      players: [
+        {
+          id: playerId,
+          name: playerName.trim() || "بائع الليمون 1",
+          color: PLAYER_COLORS[0],
+          joinedAt: Date.now(),
+        },
+      ],
+      updatedAt: Date.now(),
+    };
+    writeLocalRoom(demoRoom);
+    return { ok: true, room: demoRoom };
+  }
+
+  const players = [...existing.players];
+  if (!players.some((p) => p.id === playerId)) {
+    if (players.length >= MAX_ROOM_PLAYERS) {
+      return { ok: false, error: "الغرفة ممتلئة (الحد الأقصى 3 لاعبين)." };
+    }
+    players.push({
+      id: playerId,
+      name: playerName.trim() || `بائع الليمون ${players.length + 1}`,
+      color: PLAYER_COLORS[players.length % PLAYER_COLORS.length],
+      joinedAt: Date.now(),
+    });
+  }
+
+  const nextRoom: RoomState = {
+    ...existing,
+    players,
+    updatedAt: Date.now(),
+  };
+  writeLocalRoom(nextRoom);
+  return { ok: true, room: nextRoom };
+}
+
+export async function leaveRoom(
+  code: string,
+  playerId: string,
+  mode: "firebase" | "local"
+): Promise<void> {
+  if (mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      try {
+        const ref = doc(db, "rooms", code);
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          const data = normalizeRoom(snap.data() as RoomState);
+          const remaining = data.players.filter((p) => p.id !== playerId);
+          await setDoc(ref, {
+            ...data,
+            players: remaining,
+            updatedAt: Date.now(),
+          });
+        }
+        return;
+      } catch {
+        // Ignore network errors on leave
+      }
+    }
+  }
+
+  const localRoom = readLocalRoom(code);
+  if (!localRoom) return;
+  const remaining = localRoom.players.filter((p) => p.id !== playerId);
+  writeLocalRoom({
+    ...localRoom,
+    players: remaining,
+    updatedAt: Date.now(),
+  });
+}
+
+export async function syncRoomProgress(
+  room: RoomState,
+  patch: Partial<
+    Pick<
+      RoomState,
+      | "sharedBalance"
+      | "cupsServed"
+      | "lemonPileCount"
+      | "ownedUpgrades"
+      | "kioskLevel"
+      | "branches"
+    >
+  >
+): Promise<void> {
+  const nextRoom: RoomState = {
+    ...room,
+    ...patch,
+    updatedAt: Date.now(),
+  };
+
+  if (room.mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      try {
+        const ref = doc(db, "rooms", room.code);
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          const current = snap.exists()
+            ? normalizeRoom(snap.data() as RoomState)
+            : nextRoom;
+          const mergedUpgrades = Array.from(
+            new Set([
+              ...(current.ownedUpgrades ?? []),
+              ...(patch.ownedUpgrades ?? []),
+            ])
+          );
+          tx.set(ref, {
+            ...current,
+            ...patch,
+            ownedUpgrades: mergedUpgrades,
+            updatedAt: Date.now(),
+          });
+        });
+        return;
+      } catch {
+        // Fallback to local write if network dropped
+      }
+    }
+  }
+
+  writeLocalRoom(nextRoom);
+}
+
+export function subscribeToRoom(
+  code: string,
+  mode: "firebase" | "local",
+  onUpdate: (room: RoomState) => void
+): () => void {
+  if (mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      const ref = doc(db, "rooms", code);
+      const unsub: Unsubscribe = onSnapshot(
+        ref,
+        (snap) => {
+          if (snap.exists()) {
+            onUpdate({
+              ...normalizeRoom(snap.data() as RoomState),
+              mode: "firebase",
+            });
+          }
+        },
+        () => {
+          // Ignore transient listener errors
+        }
+      );
+      return unsub;
+    }
+  }
+
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key === `${LOCAL_STORAGE_PREFIX}${code}` && event.newValue) {
+      try {
+        onUpdate(normalizeRoom(JSON.parse(event.newValue) as RoomState));
+      } catch {
+        // Ignore malformed payloads
+      }
+    }
+  };
+
+  let channel: BroadcastChannel | null = null;
+  if (typeof window !== "undefined") {
+    window.addEventListener("storage", handleStorage);
+    if ("BroadcastChannel" in window) {
+      channel = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+      channel.onmessage = (evt: MessageEvent) => {
+        if (evt.data?.type === "room-update" && evt.data?.code === code) {
+          onUpdate(normalizeRoom(evt.data.room as RoomState));
+        }
+      };
+    }
+  }
+
+  return () => {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("storage", handleStorage);
+    }
+    if (channel) {
+      channel.close();
+    }
+  };
+}

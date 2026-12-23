@@ -1,0 +1,151 @@
+"use client";
+
+import { Canvas } from "@react-three/fiber";
+import { CartoonEnvironment } from "@/components/game/world/CartoonEnvironment";
+import { LemonadeKiosk } from "@/components/game/world/LemonadeKiosk";
+import { TrafficAndCustomers } from "@/components/game/world/TrafficAndCustomers";
+import { DroppedItems } from "@/components/game/world/DroppedItems";
+import { BranchKiosks } from "@/components/game/world/BranchKiosks";
+import {
+  FirstPersonController,
+  type RawAimHit,
+} from "@/components/game/world/FirstPersonController";
+import type {
+  BranchesMap,
+  CustomerOrderInfo,
+  DroppedItem,
+  HeldItem,
+  MobileInputState,
+  PrepStationState,
+  ShopItemId,
+} from "@/types/game";
+
+interface GameSceneProps {
+  lemonPileCount: number;
+  prep: PrepStationState;
+  maxPitcherMl: number;
+  kioskLevel: number;
+  ownedUpgrades: ShopItemId[];
+  branches: BranchesMap;
+  customers: CustomerOrderInfo[];
+  droppedItems: DroppedItem[];
+  heldItem: HeldItem;
+  moveSpeed: number;
+  aimHit: RawAimHit | null;
+  uiModalOpen: boolean;
+  chopAnimNonce: number;
+  servedNonce: number;
+  mobileInputRef: React.MutableRefObject<MobileInputState>;
+  dropPosRef: React.MutableRefObject<[number, number, number]>;
+  onAimChange: (hit: RawAimHit | null) => void;
+  onPointerLockChange: (locked: boolean) => void;
+  onTriggerInteract: () => void;
+  onTriggerDrop: () => void;
+  onCustomerArrived: (customerId: string) => void;
+}
+
+export function GameScene({
+  lemonPileCount,
+  prep,
+  maxPitcherMl,
+  kioskLevel,
+  ownedUpgrades,
+  branches,
+  customers,
+  droppedItems,
+  heldItem,
+  moveSpeed,
+  aimHit,
+  uiModalOpen,
+  chopAnimNonce,
+  servedNonce,
+  mobileInputRef,
+  dropPosRef,
+  onAimChange,
+  onPointerLockChange,
+  onTriggerInteract,
+  onTriggerDrop,
+  onCustomerArrived,
+}: GameSceneProps) {
+  return (
+    <div id="koshk-canvas-lock-trigger" className="h-full w-full select-none">
+      <Canvas
+        shadows
+        dpr={[1, 2]}
+        camera={{ fov: 68, near: 0.1, far: 260, position: [0, 1.68, -0.65] }}
+      >
+        {/* High-saturation sunny cartoon sky */}
+        <color attach="background" args={["#52c8ff"]} />
+        <fog attach="fog" args={["#7ed8ff", 78, 185]} />
+
+        {/* Bright sunny cartoon lighting */}
+        <hemisphereLight args={["#ffffff", "#4ade80", 1.05]} />
+        <directionalLight
+          position={[32, 46, 28]}
+          intensity={1.75}
+          color="#fffbeb"
+          castShadow
+          shadow-mapSize-width={2048}
+          shadow-mapSize-height={2048}
+          shadow-camera-left={-36}
+          shadow-camera-right={36}
+          shadow-camera-top={36}
+          shadow-camera-bottom={-36}
+          shadow-camera-near={4}
+          shadow-camera-far={130}
+        />
+        <directionalLight position={[-24, 18, -20]} intensity={0.45} color="#bae6fd" />
+
+        {/* 3D Cartoon World */}
+        <CartoonEnvironment />
+
+        {/* Kiosk (Level 1..5), Giant Lemon Mountain, Prep Stations, Shop Corner & Staff */}
+        <LemonadeKiosk
+          lemonPileCount={lemonPileCount}
+          prep={prep}
+          maxPitcherMl={maxPitcherMl}
+          kioskLevel={kioskLevel}
+          ownedUpgrades={ownedUpgrades}
+          highlightedStation={aimHit?.station ?? null}
+          chopAnimNonce={chopAnimNonce}
+        />
+
+        {/* Unlocked 3D Branch Kiosks along the street & neighborhood */}
+        <BranchKiosks branches={branches} />
+
+        {/* Dropped Items on the ground that can be picked up again */}
+        <DroppedItems
+          items={droppedItems}
+          highlightedId={
+            aimHit?.station === "dropped_item" ? (aimHit.droppedItemId ?? null) : null
+          }
+        />
+
+        {/* Cars on Road & Pedestrians / Waiting Customers with Patience & Anger */}
+        <TrafficAndCustomers
+          customers={customers}
+          highlightedCustomerId={
+            aimHit?.station === "customer" ? (aimHit.customerId ?? null) : null
+          }
+          servedNonce={servedNonce}
+          onCustomerArrived={onCustomerArrived}
+        />
+
+        {/* First-Person Movement, Look, Crosshair Aiming, Held Item & Drop (Q/G) */}
+        <FirstPersonController
+          uiModalOpen={uiModalOpen}
+          customers={customers}
+          droppedItems={droppedItems}
+          heldItem={heldItem}
+          moveSpeed={moveSpeed}
+          mobileInputRef={mobileInputRef}
+          dropPosRef={dropPosRef}
+          onAimChange={onAimChange}
+          onPointerLockChange={onPointerLockChange}
+          onTriggerInteract={onTriggerInteract}
+          onTriggerDrop={onTriggerDrop}
+        />
+      </Canvas>
+    </div>
+  );
+}

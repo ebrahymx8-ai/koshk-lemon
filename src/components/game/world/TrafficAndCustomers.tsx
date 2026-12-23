@@ -1,0 +1,551 @@
+"use client";
+
+import { useEffect, useMemo, useRef } from "react";
+import { useFrame } from "@react-three/fiber";
+import * as THREE from "three";
+import { CUSTOMER_SLOTS } from "@/lib/worldLayout";
+import type { CustomerOrderInfo } from "@/types/game";
+
+interface CarConfig {
+  id: string;
+  laneZ: number;
+  dir: 1 | -1;
+  speed: number;
+  startX: number;
+  bodyColor: string;
+  roofColor: string;
+}
+
+const CAR_FLEET: CarConfig[] = [
+  { id: "c1", laneZ: 7.8, dir: -1, speed: 12.5, startX: 48, bodyColor: "#ff3b30", roofColor: "#ffffff" },
+  { id: "c2", laneZ: 7.8, dir: -1, speed: 10.5, startX: -12, bodyColor: "#38bdf8", roofColor: "#e0f2fe" },
+  { id: "c3", laneZ: 7.8, dir: -1, speed: 14.0, startX: -66, bodyColor: "#facc15", roofColor: "#fef9c3" },
+  { id: "c4", laneZ: 12.6, dir: 1, speed: 11.5, startX: -54, bodyColor: "#22c55e", roofColor: "#dcfce7" },
+  { id: "c5", laneZ: 12.6, dir: 1, speed: 13.5, startX: 6, bodyColor: "#a855f7", roofColor: "#f3e8ff" },
+  { id: "c6", laneZ: 12.6, dir: 1, speed: 9.8, startX: 64, bodyColor: "#fb923c", roofColor: "#ffedd5" },
+];
+
+function CartoonCar({ car }: { car: CarConfig }) {
+  const ref = useRef<THREE.Group>(null);
+
+  useFrame((_, delta) => {
+    if (!ref.current) return;
+    ref.current.position.x += car.dir * car.speed * delta;
+    if (car.dir === 1 && ref.current.position.x > 105) {
+      ref.current.position.x = -105;
+    } else if (car.dir === -1 && ref.current.position.x < -105) {
+      ref.current.position.x = 105;
+    }
+  });
+
+  return (
+    <group
+      ref={ref}
+      position={[car.startX, 0.05, car.laneZ]}
+      rotation={[0, car.dir === 1 ? 0 : Math.PI, 0]}
+    >
+      {/* Lower body */}
+      <mesh position={[0, 0.58, 0]} castShadow>
+        <boxGeometry args={[3.5, 0.72, 1.75]} />
+        <meshStandardMaterial color={car.bodyColor} roughness={0.35} />
+      </mesh>
+      {/* Cabin */}
+      <mesh position={[-0.2, 1.2, 0]} castShadow>
+        <boxGeometry args={[1.95, 0.65, 1.52]} />
+        <meshStandardMaterial color={car.roofColor} roughness={0.35} />
+      </mesh>
+      {/* Side & front windows */}
+      <mesh position={[-0.2, 1.2, 0]}>
+        <boxGeometry args={[1.99, 0.44, 1.56]} />
+        <meshStandardMaterial color="#7dd3fc" roughness={0.15} metalness={0.2} />
+      </mesh>
+      {/* Headlights */}
+      {[-0.55, 0.55].map((hz) => (
+        <mesh key={hz} position={[1.76, 0.62, hz]}>
+          <boxGeometry args={[0.08, 0.22, 0.32]} />
+          <meshStandardMaterial
+            color="#fef08a"
+            emissive="#facc15"
+            emissiveIntensity={0.65}
+          />
+        </mesh>
+      ))}
+      {/* Taillights */}
+      {[-0.55, 0.55].map((hz) => (
+        <mesh key={`tail-${hz}`} position={[-1.76, 0.62, hz]}>
+          <boxGeometry args={[0.08, 0.2, 0.3]} />
+          <meshStandardMaterial
+            color="#ef4444"
+            emissive="#dc2626"
+            emissiveIntensity={0.45}
+          />
+        </mesh>
+      ))}
+      {/* 4 Chunky Cartoon Wheels */}
+      {[
+        [-1.08, -0.88],
+        [1.08, -0.88],
+        [-1.08, 0.88],
+        [1.08, 0.88],
+      ].map(([wx, wz], idx) => (
+        <mesh
+          key={idx}
+          position={[wx, 0.32, wz]}
+          rotation={[Math.PI / 2, 0, 0]}
+          castShadow
+        >
+          <cylinderGeometry args={[0.32, 0.32, 0.22, 14]} />
+          <meshStandardMaterial color="#1e293b" roughness={0.85} />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
+interface StrollerConfig {
+  id: string;
+  sidewalkZ: number;
+  dir: 1 | -1;
+  speed: number;
+  startX: number;
+  shirtColor: string;
+  pantsColor: string;
+  skinColor: string;
+  hairColor: string;
+}
+
+const AMBIENT_STROLLERS: StrollerConfig[] = [
+  { id: "s1", sidewalkZ: 4.2, dir: 1, speed: 2.1, startX: -28, shirtColor: "#f43f5e", pantsColor: "#1e3a8a", skinColor: "#fed7aa", hairColor: "#451a03" },
+  { id: "s2", sidewalkZ: 4.55, dir: -1, speed: 1.85, startX: 26, shirtColor: "#06b6d4", pantsColor: "#334155", skinColor: "#f5cba7", hairColor: "#1f2937" },
+  { id: "s3", sidewalkZ: 16.3, dir: 1, speed: 2.2, startX: -36, shirtColor: "#a855f7", pantsColor: "#1e293b", skinColor: "#fde68a", hairColor: "#78350f" },
+  { id: "s4", sidewalkZ: 16.7, dir: -1, speed: 1.95, startX: 18, shirtColor: "#10b981", pantsColor: "#1d4ed8", skinColor: "#fed7aa", hairColor: "#111827" },
+  { id: "s5", sidewalkZ: 16.1, dir: 1, speed: 2.35, startX: 8, shirtColor: "#f97316", pantsColor: "#0f172a", skinColor: "#f5cba7", hairColor: "#3b2f2f" },
+];
+
+const COLOR_GREEN = new THREE.Color("#22c55e");
+const COLOR_YELLOW = new THREE.Color("#facc15");
+const COLOR_RED = new THREE.Color("#ef4444");
+
+function computePatienceHex(patience: number): string {
+  const p = Math.max(0, Math.min(1, patience));
+  const out = new THREE.Color();
+  if (p >= 0.5) {
+    out.lerpColors(COLOR_YELLOW, COLOR_GREEN, (p - 0.5) * 2);
+  } else {
+    out.lerpColors(COLOR_RED, COLOR_YELLOW, p * 2);
+  }
+  return `#${out.getHexString()}`;
+}
+
+function CustomerPatienceHUD({
+  patience,
+  isAngry,
+  leavingAngry,
+}: {
+  patience: number;
+  isAngry: boolean;
+  leavingAngry: boolean;
+}) {
+  const billboardRef = useRef<THREE.Group>(null);
+  const exclRef = useRef<THREE.Group>(null);
+
+  useFrame((state) => {
+    if (billboardRef.current) {
+      billboardRef.current.lookAt(state.camera.position);
+    }
+    if (exclRef.current && (isAngry || leavingAngry)) {
+      const t = state.clock.getElapsedTime();
+      const pulse = 1 + Math.sin(t * 14) * 0.16;
+      exclRef.current.scale.set(pulse, pulse, pulse);
+      exclRef.current.position.y = 0.42 + Math.abs(Math.sin(t * 10)) * 0.08;
+    }
+  });
+
+  const clamped = Math.max(0, Math.min(1, patience));
+  const barWidth = 0.86;
+  const fillWidth = Math.max(0.02, barWidth * clamped);
+  const fillColor = computePatienceHex(clamped);
+
+  return (
+    <group ref={billboardRef} position={[0, 2.74, 0]}>
+      {/* Patience Bar Frame */}
+      {!leavingAngry && (
+        <group>
+          <mesh position={[0, 0, -0.01]}>
+            <planeGeometry args={[barWidth + 0.09, 0.19]} />
+            <meshBasicMaterial color="#0f172a" />
+          </mesh>
+          <mesh position={[0, 0, 0]}>
+            <planeGeometry args={[barWidth + 0.03, 0.13]} />
+            <meshBasicMaterial color="#334155" />
+          </mesh>
+          {clamped > 0.01 && (
+            <mesh position={[-(barWidth - fillWidth) / 2, 0, 0.01]}>
+              <planeGeometry args={[fillWidth, 0.11]} />
+              <meshBasicMaterial color={fillColor} />
+            </mesh>
+          )}
+        </group>
+      )}
+
+      {/* Bold Red '!' Anger Marker in the last 30% of patience or when leaving angry */}
+      {(isAngry || leavingAngry) && (
+        <group ref={exclRef} position={[0, 0.42, 0.02]}>
+          {/* Glowing red circle badge */}
+          <mesh position={[0, 0, -0.01]}>
+            <circleGeometry args={[0.24, 18]} />
+            <meshBasicMaterial color="#ef4444" />
+          </mesh>
+          <mesh position={[0, 0, -0.015]}>
+            <circleGeometry args={[0.28, 18]} />
+            <meshBasicMaterial color="#fef08a" />
+          </mesh>
+          {/* Exclamation mark stem '!' */}
+          <mesh position={[0, 0.055, 0.01]}>
+            <boxGeometry args={[0.075, 0.21, 0.02]} />
+            <meshBasicMaterial color="#ffffff" />
+          </mesh>
+          {/* Exclamation mark dot */}
+          <mesh position={[0, -0.115, 0.01]}>
+            <boxGeometry args={[0.075, 0.075, 0.02]} />
+            <meshBasicMaterial color="#ffffff" />
+          </mesh>
+        </group>
+      )}
+    </group>
+  );
+}
+
+function CartoonPersonModel({
+  shirtColor,
+  pantsColor,
+  skinColor,
+  hairColor,
+  phaseRef,
+  highlighted,
+  wantsLemonade,
+  isAngry,
+  leavingAngry,
+}: {
+  shirtColor: string;
+  pantsColor: string;
+  skinColor: string;
+  hairColor: string;
+  phaseRef: React.MutableRefObject<number>;
+  highlighted?: boolean;
+  wantsLemonade?: boolean;
+  isAngry?: boolean;
+  leavingAngry?: boolean;
+}) {
+  const bodyRef = useRef<THREE.Group>(null);
+  const leftLegRef = useRef<THREE.Mesh>(null);
+  const rightLegRef = useRef<THREE.Mesh>(null);
+  const leftArmRef = useRef<THREE.Mesh>(null);
+  const rightArmRef = useRef<THREE.Mesh>(null);
+  const bubbleRef = useRef<THREE.Group>(null);
+
+  useFrame((state) => {
+    const phase = phaseRef.current;
+    const t = state.clock.getElapsedTime();
+    const swing = Math.sin(phase) * (leavingAngry ? 0.8 : 0.48);
+    const bounce = Math.abs(Math.sin(phase)) * (leavingAngry ? 0.09 : 0.05);
+
+    // Nervous shake in last 30% of patience or when storming off
+    const shakeAmp = leavingAngry ? 0.045 : isAngry ? 0.035 : 0;
+    const shakeX = shakeAmp > 0 ? Math.sin(t * 42) * shakeAmp : 0;
+    const shakeZ = shakeAmp > 0 ? Math.cos(t * 37) * shakeAmp * 0.6 : 0;
+
+    if (bodyRef.current) {
+      bodyRef.current.position.set(shakeX, bounce, shakeZ);
+    }
+    if (leftLegRef.current) leftLegRef.current.rotation.x = swing;
+    if (rightLegRef.current) rightLegRef.current.rotation.x = -swing;
+    if (leftArmRef.current) {
+      leftArmRef.current.rotation.x = isAngry || leavingAngry
+        ? -0.9 + Math.sin(t * 16) * 0.45
+        : -swing * 0.8;
+    }
+    if (rightArmRef.current) {
+      rightArmRef.current.rotation.x = isAngry || leavingAngry
+        ? -0.9 - Math.sin(t * 16) * 0.45
+        : swing * 0.8;
+    }
+    if (bubbleRef.current) {
+      bubbleRef.current.position.y = 2.24 + Math.sin(phase * 1.1) * 0.06;
+    }
+  });
+
+  const headColor = isAngry || leavingAngry ? "#fca5a5" : skinColor;
+
+  return (
+    <group ref={bodyRef}>
+      {/* Legs */}
+      <mesh ref={leftLegRef} position={[-0.14, 0.36, 0]} castShadow>
+        <capsuleGeometry args={[0.095, 0.42, 6, 8]} />
+        <meshStandardMaterial color={pantsColor} roughness={0.75} />
+      </mesh>
+      <mesh ref={rightLegRef} position={[0.14, 0.36, 0]} castShadow>
+        <capsuleGeometry args={[0.095, 0.42, 6, 8]} />
+        <meshStandardMaterial color={pantsColor} roughness={0.75} />
+      </mesh>
+      {/* Torso */}
+      <mesh position={[0, 0.98, 0]} castShadow>
+        <boxGeometry args={[0.5, 0.66, 0.3]} />
+        <meshStandardMaterial
+          color={shirtColor}
+          emissive={highlighted ? "#fde047" : isAngry || leavingAngry ? "#ef4444" : "#000000"}
+          emissiveIntensity={highlighted ? 0.35 : isAngry || leavingAngry ? 0.22 : 0}
+          roughness={0.6}
+        />
+      </mesh>
+      {/* Arms */}
+      <mesh ref={leftArmRef} position={[-0.34, 1.0, 0]} rotation={[0, 0, 0.15]} castShadow>
+        <capsuleGeometry args={[0.08, 0.4, 6, 8]} />
+        <meshStandardMaterial color={skinColor} roughness={0.65} />
+      </mesh>
+      <mesh ref={rightArmRef} position={[0.34, 1.0, 0]} rotation={[0, 0, -0.15]} castShadow>
+        <capsuleGeometry args={[0.08, 0.4, 6, 8]} />
+        <meshStandardMaterial color={skinColor} roughness={0.65} />
+      </mesh>
+      {/* Head (flushes slightly red when angry) */}
+      <mesh position={[0, 1.56, 0]} castShadow>
+        <sphereGeometry args={[0.24, 14, 14]} />
+        <meshStandardMaterial color={headColor} roughness={0.6} />
+      </mesh>
+      {/* Hair cap */}
+      <mesh position={[0, 1.68, -0.03]} castShadow>
+        <sphereGeometry args={[0.23, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.55]} />
+        <meshStandardMaterial color={hairColor} roughness={0.8} />
+      </mesh>
+      {/* Cute Cartoon Eyes */}
+      <mesh position={[-0.08, 1.58, 0.21]}>
+        <sphereGeometry args={[0.032, 8, 8]} />
+        <meshBasicMaterial color="#0f172a" />
+      </mesh>
+      <mesh position={[0.08, 1.58, 0.21]}>
+        <sphereGeometry args={[0.032, 8, 8]} />
+        <meshBasicMaterial color="#0f172a" />
+      </mesh>
+      {/* Angry furrowed eyebrows when impatient */}
+      {(isAngry || leavingAngry) && (
+        <>
+          <mesh position={[-0.08, 1.64, 0.225]} rotation={[0, 0, -0.35]}>
+            <boxGeometry args={[0.09, 0.025, 0.02]} />
+            <meshBasicMaterial color="#7f1d1d" />
+          </mesh>
+          <mesh position={[0.08, 1.64, 0.225]} rotation={[0, 0, 0.35]}>
+            <boxGeometry args={[0.09, 0.025, 0.02]} />
+            <meshBasicMaterial color="#7f1d1d" />
+          </mesh>
+        </>
+      )}
+
+      {/* Floating 3D Lemonade Order Bubble above waiting customers */}
+      {wantsLemonade && !leavingAngry && (
+        <group ref={bubbleRef} position={[0, 2.24, 0]}>
+          <mesh>
+            <sphereGeometry args={[0.28, 14, 14]} />
+            <meshStandardMaterial
+              color={isAngry ? "#fee2e2" : "#ffffff"}
+              emissive={highlighted ? "#fef08a" : isAngry ? "#ef4444" : "#ffffff"}
+              emissiveIntensity={highlighted ? 0.5 : isAngry ? 0.28 : 0.15}
+              roughness={0.3}
+            />
+          </mesh>
+          {/* Mini lemonade cup inside bubble */}
+          <mesh position={[0, -0.02, 0.22]}>
+            <cylinderGeometry args={[0.085, 0.064, 0.19, 12]} />
+            <meshStandardMaterial
+              color="#ffe600"
+              emissive="#facc15"
+              emissiveIntensity={0.45}
+            />
+          </mesh>
+          <mesh position={[0.028, 0.09, 0.22]} rotation={[0, 0, -0.2]}>
+            <cylinderGeometry args={[0.013, 0.013, 0.13, 8]} />
+            <meshStandardMaterial color="#ff2a3a" />
+          </mesh>
+        </group>
+      )}
+    </group>
+  );
+}
+
+function AmbientPedestrian({ person }: { person: StrollerConfig }) {
+  const ref = useRef<THREE.Group>(null);
+  const phaseRef = useRef(person.startX);
+
+  useFrame((_, delta) => {
+    if (!ref.current) return;
+    ref.current.position.x += person.dir * person.speed * delta;
+    phaseRef.current += delta * person.speed * 3.2;
+    if (person.dir === 1 && ref.current.position.x > 58) {
+      ref.current.position.x = -58;
+    } else if (person.dir === -1 && ref.current.position.x < -58) {
+      ref.current.position.x = 58;
+    }
+  });
+
+  return (
+    <group
+      ref={ref}
+      position={[person.startX, 0.14, person.sidewalkZ]}
+      rotation={[0, person.dir === 1 ? Math.PI / 2 : -Math.PI / 2, 0]}
+    >
+      <CartoonPersonModel
+        shirtColor={person.shirtColor}
+        pantsColor={person.pantsColor}
+        skinColor={person.skinColor}
+        hairColor={person.hairColor}
+        phaseRef={phaseRef}
+      />
+    </group>
+  );
+}
+
+interface CustomerActorProps {
+  customer: CustomerOrderInfo;
+  highlighted: boolean;
+  servedNonce: number;
+  onCustomerArrived: (customerId: string) => void;
+}
+
+function WaitingCustomerActor({
+  customer,
+  highlighted,
+  onCustomerArrived,
+}: CustomerActorProps) {
+  const groupRef = useRef<THREE.Group>(null);
+  const slot = CUSTOMER_SLOTS[customer.slotIndex] ?? CUSTOMER_SLOTS[1];
+  const arrivedNotifiedRef = useRef(false);
+  const phaseRef = useRef(customer.slotIndex * 1.7);
+
+  // Start customer off to the side on the sidewalk and walk smoothly to their kiosk counter slot
+  const spawnX = useMemo(
+    () => (customer.slotIndex % 2 === 0 ? -12 - customer.slotIndex * 2 : 12 + customer.slotIndex * 2),
+    [customer.slotIndex]
+  );
+  const leaveDir = customer.slotIndex % 2 === 0 ? -1 : 1;
+
+  useEffect(() => {
+    arrivedNotifiedRef.current = false;
+    if (groupRef.current) {
+      groupRef.current.position.set(spawnX, slot.y, 4.0);
+    }
+  }, [customer.id, spawnX, slot.y]);
+
+  const isLeavingAngry = customer.status === "leaving_angry";
+  const isAngry = customer.arrived && customer.patience <= 0.3;
+
+  useFrame((_, delta) => {
+    if (!groupRef.current) return;
+    const pos = groupRef.current.position;
+
+    if (isLeavingAngry) {
+      // Storm off angrily along the sidewalk
+      const targetZ = 4.2;
+      const dz = targetZ - pos.z;
+      const vx = leaveDir * 4.6;
+      const vz = Math.abs(dz) > 0.1 ? Math.sign(dz) * 3.0 : 0;
+      pos.x += vx * delta;
+      pos.z += vz * delta;
+      groupRef.current.rotation.y = Math.atan2(vx, vz);
+      phaseRef.current += delta * 14;
+      return;
+    }
+
+    const dx = slot.x - pos.x;
+    const dz = slot.z - pos.z;
+    const dist = Math.hypot(dx, dz);
+
+    if (dist > 0.08) {
+      const speed = 3.6;
+      const step = Math.min(dist, speed * delta);
+      pos.x += (dx / dist) * step;
+      pos.z += (dz / dist) * step;
+      groupRef.current.rotation.y = Math.atan2(dx, dz);
+      phaseRef.current += delta * 9;
+    } else {
+      pos.x = slot.x;
+      pos.z = slot.z;
+      // Face -Z directly toward the kiosk counter & player
+      groupRef.current.rotation.y = Math.PI;
+      phaseRef.current += delta * (isAngry ? 7.5 : 2.4);
+      if (!arrivedNotifiedRef.current) {
+        arrivedNotifiedRef.current = true;
+        onCustomerArrived(customer.id);
+      }
+    }
+  });
+
+  return (
+    <group ref={groupRef} position={[spawnX, slot.y, 4.0]}>
+      <CartoonPersonModel
+        shirtColor={customer.shirtColor}
+        pantsColor="#1e3a8a"
+        skinColor="#fed7aa"
+        hairColor="#3b2f2f"
+        phaseRef={phaseRef}
+        highlighted={highlighted && !isLeavingAngry}
+        wantsLemonade
+        isAngry={isAngry}
+        leavingAngry={isLeavingAngry}
+      />
+
+      {/* Patience timer bar & anger '!' indicator above head once arrived */}
+      {(customer.arrived || isLeavingAngry) && (
+        <CustomerPatienceHUD
+          patience={customer.patience}
+          isAngry={isAngry}
+          leavingAngry={isLeavingAngry}
+        />
+      )}
+
+      {highlighted && !isLeavingAngry && (
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
+          <ringGeometry args={[0.55, 0.72, 24]} />
+          <meshBasicMaterial color="#4ade80" />
+        </mesh>
+      )}
+    </group>
+  );
+}
+
+interface TrafficAndCustomersProps {
+  customers: CustomerOrderInfo[];
+  highlightedCustomerId: string | null;
+  servedNonce: number;
+  onCustomerArrived: (customerId: string) => void;
+}
+
+export function TrafficAndCustomers({
+  customers,
+  highlightedCustomerId,
+  servedNonce,
+  onCustomerArrived,
+}: TrafficAndCustomersProps) {
+  return (
+    <group>
+      {/* Driving cartoon cars in both lanes */}
+      {CAR_FLEET.map((car) => (
+        <CartoonCar key={car.id} car={car} />
+      ))}
+
+      {/* Strolling ambient pedestrians on both sidewalks */}
+      {AMBIENT_STROLLERS.map((p) => (
+        <AmbientPedestrian key={p.id} person={p} />
+      ))}
+
+      {/* Active customers stopping at the lemonade kiosk */}
+      {customers.map((customer) => (
+        <WaitingCustomerActor
+          key={customer.id}
+          customer={customer}
+          highlighted={highlightedCustomerId === customer.id}
+          servedNonce={servedNonce}
+          onCustomerArrived={onCustomerArrived}
+        />
+      ))}
+    </group>
+  );
+}
