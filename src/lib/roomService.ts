@@ -1726,21 +1726,97 @@ export function subscribeCarrierWorkerState(
   };
 }
 
+export function getVoicePairId(playerA: string, playerB: string): string {
+  const a = String(playerA ?? "").trim();
+  const b = String(playerB ?? "").trim();
+  return a < b ? `${a}_${b}` : `${b}_${a}`;
+}
+
+export function getVoiceDirectionKey(fromId: string, toId: string): string {
+  return `${String(fromId ?? "").trim()}_${String(toId ?? "").trim()}`;
+}
+
+/**
+ * Pair-keyed Mesh WebRTC Signaling:
+ * - offers & answers & hangup are stored on `rooms/{code}/voicePairs/{minId_maxId}`
+ *   keyed by directional `${fromId}_${toId}` (never host-only).
+ * - ICE candidates are stored in `rooms/{code}/voicePairs/{minId_maxId}/candidates`
+ *   with `pairId` and `channelKey`.
+ */
 export async function sendVoiceSignal(
   codeInput: string,
   mode: "firebase" | "local",
   signal: VoiceSignalMessage
 ): Promise<void> {
   const code = normalizeRoomCode(codeInput);
+  if (!code || !signal.from || !signal.to) return;
+  const pairId = signal.pairId || getVoicePairId(signal.from, signal.to);
+  const channelKey = signal.channelKey || getVoiceDirectionKey(signal.from, signal.to);
+  const normalized: VoiceSignalMessage = stripUndefinedDeep({
+    ...signal,
+    pairId,
+    channelKey,
+  });
+
   if (mode === "firebase") {
     const db = getFirebaseDb();
     if (db) {
       try {
-        const signalsCol = collection(db, "rooms", code, "voiceSignals");
-        await addDoc(signalsCol, stripUndefinedDeep(signal));
+        const pairDocRef = doc(db, "rooms", code, "voicePairs", pairId);
+        if (normalized.kind === "offer") {
+          await setDoc(
+            pairDocRef,
+            stripUndefinedDeep({
+              pairId,
+              offers: { [channelKey]: normalized },
+              updatedAt: Date.now(),
+            }),
+            { merge: true }
+          );
+          return;
+        }
+        if (normalized.kind === "answer") {
+          await setDoc(
+            pairDocRef,
+            stripUndefinedDeep({
+              pairId,
+              answers: { [channelKey]: normalized },
+              updatedAt: Date.now(),
+            }),
+            { merge: true }
+          );
+          return;
+        }
+        if (normalized.kind === "hangup") {
+          await setDoc(
+            pairDocRef,
+            stripUndefinedDeep({
+              pairId,
+              hangups: { [channelKey]: normalized },
+              updatedAt: Date.now(),
+            }),
+            { merge: true }
+          );
+          return;
+        }
+        // ICE candidates subcollection under the specific pair document
+        const candidatesCol = collection(
+          db,
+          "rooms",
+          code,
+          "voicePairs",
+          pairId,
+          "candidates"
+        );
+        await addDoc(candidatesCol, normalized);
         return;
-      } catch {
-        // Fall through to local BroadcastChannel if network fails
+      } catch (err) {
+        console.error("[voice] sendVoiceSignal failed", {
+          roomCode: code,
+          pairId,
+          kind: normalized.kind,
+          err,
+        });
       }
     }
   }
@@ -1748,7 +1824,12 @@ export async function sendVoiceSignal(
   if (typeof window !== "undefined" && "BroadcastChannel" in window) {
     try {
       const channel = new BroadcastChannel(VOICE_SIGNAL_CHANNEL_NAME);
-      channel.postMessage({ type: "voice-signal", code, signal });
+      channel.postMessage({
+        type: "voice-signal",
+        code,
+        pairId,
+        signal: normalized,
+      });
       channel.close();
     } catch {
       // Ignore BroadcastChannel errors
@@ -1756,22 +1837,34 @@ export async function sendVoiceSignal(
   }
 }
 
-export function subscribeVoiceSignals(
+/**
+ * Subscribes exclusively to a single pair's bidirectional mesh channel (`minId_maxId`)
+ * for offers, answers, hangups, and ICE candidates. Cleanly tears down all listeners on unsub.
+ */
+export function subscribePairVoiceSignals(
   codeInput: string,
   mode: "firebase" | "local",
   localPlayerId: string,
+  remotePlayerId: string,
   onSignal: (signal: VoiceSignalMessage) => void
 ): () => void {
   const code = normalizeRoomCode(codeInput);
+  const pairId = getVoicePairId(localPlayerId, remotePlayerId);
+  const incomingKey = getVoiceDirectionKey(remotePlayerId, localPlayerId);
   const seenIds = new Set<string>();
-  const startedAt = Date.now() - 3000;
+  // Ignore only very old stale room signals (> 5 min); never drop fresh signals due to clock skew
+  const maxStaleAgeMs = 5 * 60 * 1000;
 
-  const deliver = (signal: VoiceSignalMessage) => {
-    if (!signal || signal.to !== localPlayerId || signal.from === localPlayerId) {
+  const deliver = (signal?: VoiceSignalMessage | null) => {
+    if (!signal || !signal.id) return;
+    if (signal.from !== remotePlayerId || signal.to !== localPlayerId) return;
+    if (seenIds.has(signal.id)) return;
+    if (
+      typeof signal.createdAt === "number" &&
+      Date.now() - signal.createdAt > maxStaleAgeMs
+    ) {
       return;
     }
-    if (signal.createdAt < startedAt) return;
-    if (seenIds.has(signal.id)) return;
     seenIds.add(signal.id);
     onSignal(signal);
   };
@@ -1779,9 +1872,36 @@ export function subscribeVoiceSignals(
   if (mode === "firebase") {
     const db = getFirebaseDb();
     if (db) {
-      const signalsCol = collection(db, "rooms", code, "voiceSignals");
-      const unsub: Unsubscribe = onSnapshot(
-        signalsCol,
+      const pairDocRef = doc(db, "rooms", code, "voicePairs", pairId);
+      const candidatesCol = collection(
+        db,
+        "rooms",
+        code,
+        "voicePairs",
+        pairId,
+        "candidates"
+      );
+
+      const unsubPair: Unsubscribe = onSnapshot(
+        pairDocRef,
+        (snap) => {
+          if (!snap.exists()) return;
+          const data = snap.data() as {
+            offers?: Record<string, VoiceSignalMessage>;
+            answers?: Record<string, VoiceSignalMessage>;
+            hangups?: Record<string, VoiceSignalMessage>;
+          };
+          deliver(data.offers?.[incomingKey]);
+          deliver(data.answers?.[incomingKey]);
+          deliver(data.hangups?.[incomingKey]);
+        },
+        (err) => {
+          console.error("[voice] pair doc listener error", { code, pairId, err });
+        }
+      );
+
+      const unsubCandidates: Unsubscribe = onSnapshot(
+        candidatesCol,
         (snapshot) => {
           snapshot.docChanges().forEach((change) => {
             if (change.type === "added") {
@@ -1789,11 +1909,15 @@ export function subscribeVoiceSignals(
             }
           });
         },
-        () => {
-          // Ignore transient listener errors
+        (err) => {
+          console.error("[voice] pair candidates listener error", { code, pairId, err });
         }
       );
-      return unsub;
+
+      return () => {
+        unsubPair();
+        unsubCandidates();
+      };
     }
   }
 
@@ -1801,7 +1925,11 @@ export function subscribeVoiceSignals(
   if (typeof window !== "undefined" && "BroadcastChannel" in window) {
     channel = new BroadcastChannel(VOICE_SIGNAL_CHANNEL_NAME);
     channel.onmessage = (evt: MessageEvent) => {
-      if (evt.data?.type === "voice-signal" && evt.data?.code === code) {
+      if (
+        evt.data?.type === "voice-signal" &&
+        evt.data?.code === code &&
+        evt.data?.pairId === pairId
+      ) {
         deliver(evt.data.signal as VoiceSignalMessage);
       }
     };

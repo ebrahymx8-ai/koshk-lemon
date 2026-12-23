@@ -198,13 +198,19 @@ export interface NearbyVoicePeer {
   color: string;
   distance: number;
   gain: number; // 0..1
+  inRange: boolean;
   audible: boolean;
   micMuted: boolean;
+  speaking: boolean;
   connected: boolean;
+  connectionState: RTCPeerConnectionState;
+  audioBlocked: boolean;
 }
 
 export interface VoiceSignalMessage {
   id: string;
+  pairId: string;
+  channelKey: string;
   from: string;
   to: string;
   kind: "offer" | "answer" | "ice" | "hangup";

@@ -17,6 +17,8 @@ interface RoomModalProps {
   localPlayerId: string;
   playerName: string;
   micMuted: boolean;
+  localSpeaking: boolean;
+  audioBlocked: boolean;
   voiceStatus: VoiceStatus;
   proximityRange: number;
   loopbackTest: boolean;
@@ -26,6 +28,7 @@ interface RoomModalProps {
   onPlayerNameChange: (name: string) => void;
   onToggleMicMute: () => void;
   onRetryMic: () => void;
+  onResumeAudio: () => void;
   onProximityRangeChange: (range: number) => void;
   onToggleLoopbackTest: () => void;
   onCreateRoom: () => Promise<string | null>;
@@ -61,12 +64,33 @@ function getVoiceStatusText(
   return "الدردشة الصوتية التقاربية نشطة تلقائياً عبر WebRTC عند الاقتراب من اللاعبين.";
 }
 
+function getConnectionStateBadge(state: RTCPeerConnectionState): {
+  label: string;
+  className: string;
+} {
+  switch (state) {
+    case "connected":
+      return { label: "🟢 متصل", className: "bg-emerald-100 text-emerald-800" };
+    case "connecting":
+      return { label: "🟡 جاري الاتصال", className: "bg-amber-100 text-amber-800" };
+    case "failed":
+    case "disconnected":
+      return { label: "🔴 متعثر", className: "bg-red-100 text-red-700" };
+    case "closed":
+      return { label: "⚫ مغلق", className: "bg-slate-200 text-slate-600" };
+    default:
+      return { label: "⚪ جاهز", className: "bg-slate-100 text-slate-600" };
+  }
+}
+
 export function RoomModal({
   open,
   room,
   localPlayerId,
   playerName,
   micMuted,
+  localSpeaking,
+  audioBlocked,
   voiceStatus,
   proximityRange,
   loopbackTest,
@@ -76,6 +100,7 @@ export function RoomModal({
   onPlayerNameChange,
   onToggleMicMute,
   onRetryMic,
+  onResumeAudio,
   onProximityRangeChange,
   onToggleLoopbackTest,
   onCreateRoom,
@@ -284,6 +309,23 @@ export function RoomModal({
                   {getVoiceStatusText(voiceStatus, room, otherPlayersCount)}
                 </p>
 
+                {/* Explicit Audio Unlock Trigger for Mobile / Browser Autoplay Policy */}
+                {(audioBlocked || otherPlayersCount > 0) && (
+                  <button
+                    type="button"
+                    onClick={onResumeAudio}
+                    className={`w-full cursor-pointer rounded-xl px-3 py-1.5 text-xs font-black transition active:scale-[0.99] ${
+                      audioBlocked
+                        ? "animate-pulse bg-amber-400 text-slate-950 shadow hover:bg-amber-300"
+                        : "bg-white text-emerald-800 ring-1 ring-emerald-300 hover:bg-emerald-50"
+                    }`}
+                  >
+                    {audioBlocked
+                      ? "🔊 المتصفح حجب الصوت تلقائياً — اضغط هنا لتفعيل سماع اللاعبين"
+                      : "🔊 تنشيط سماعة الغرفة (فك حظر الصوت)"}
+                  </button>
+                )}
+
                 <div className="flex items-center justify-between gap-3 pt-1 text-xs font-extrabold text-slate-700">
                   <span>مدى سماع الصوت: {proximityRange} وحدة</span>
                   <input
@@ -350,36 +392,73 @@ export function RoomModal({
                             {p.name} {isSelf ? "(أنت)" : ""}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           {isSelf ? (
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
-                                micMuted
-                                  ? "bg-red-100 text-red-700"
-                                  : "bg-emerald-100 text-emerald-700"
-                              }`}
-                            >
-                              {micMuted ? "🔇 مكتوم" : "🎙️ نشط"}
-                            </span>
+                            <>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
+                                  micMuted
+                                    ? "bg-red-100 text-red-700"
+                                    : localSpeaking
+                                      ? "bg-emerald-500 text-white"
+                                      : "bg-emerald-100 text-emerald-700"
+                                }`}
+                              >
+                                {micMuted
+                                  ? "🔇 مكتوم"
+                                  : localSpeaking
+                                    ? "🗣️ يتحدث"
+                                    : "🎙️ مفتوح"}
+                              </span>
+                              <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-black text-sky-800">
+                                {voiceStatus === "active"
+                                  ? "🟢 المايك جاهز"
+                                  : voiceStatus === "connecting"
+                                    ? "🟡 تهيئة"
+                                    : "🔴 بدون مايك"}
+                              </span>
+                            </>
                           ) : peer ? (
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
-                                peer.micMuted
-                                  ? "bg-slate-200 text-slate-600"
-                                  : peer.audible
-                                    ? "bg-emerald-100 text-emerald-700"
-                                    : "bg-amber-100 text-amber-800"
-                              }`}
-                            >
-                              {peer.micMuted
-                                ? "🔇 مكتوم"
-                                : peer.audible
-                                  ? `🔊 مسموع (${peer.distance.toFixed(1)}م)`
-                                  : `بعيد (${peer.distance.toFixed(1)}م)`}
-                            </span>
+                            <>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
+                                  peer.micMuted
+                                    ? "bg-slate-200 text-slate-600"
+                                    : peer.speaking
+                                      ? "bg-emerald-500 text-white"
+                                      : peer.audible
+                                        ? "bg-emerald-100 text-emerald-700"
+                                        : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {peer.micMuted
+                                  ? "🔇 مكتوم"
+                                  : peer.speaking
+                                    ? `🗣️ يتحدث (${peer.distance.toFixed(1)}م)`
+                                    : peer.audible
+                                      ? `🔊 مسموع (${peer.distance.toFixed(1)}م)`
+                                      : `بعيد (${peer.distance.toFixed(1)}م)`}
+                              </span>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
+                                  getConnectionStateBadge(peer.connectionState).className
+                                }`}
+                              >
+                                {getConnectionStateBadge(peer.connectionState).label}
+                              </span>
+                              {peer.audioBlocked && (
+                                <button
+                                  type="button"
+                                  onClick={onResumeAudio}
+                                  className="cursor-pointer rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-black text-slate-950 hover:bg-amber-300"
+                                >
+                                  🔇 اضغط للتشغيل
+                                </button>
+                              )}
+                            </>
                           ) : (
                             <span className="text-xs font-bold text-slate-400">
-                              خارج المدى
+                              بانتظار الاتصال
                             </span>
                           )}
                           <span className="text-[11px] font-bold text-slate-500">

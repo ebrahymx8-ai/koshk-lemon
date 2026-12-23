@@ -54,6 +54,8 @@ interface GameHUDProps {
   localPlayerId: string;
   muted: boolean;
   micMuted: boolean;
+  localSpeaking: boolean;
+  audioBlocked: boolean;
   voiceStatus: VoiceStatus;
   nearbyVoicePeers: NearbyVoicePeer[];
   showMobileControls: boolean;
@@ -75,6 +77,7 @@ interface GameHUDProps {
   onOpenRoundEnd: () => void;
   onToggleMute: () => void;
   onToggleMicMute: () => void;
+  onResumeVoiceAudio: () => void;
   onToggleMobileControls: () => void;
   onTriggerInteract: () => void;
   onTriggerDrop: () => void;
@@ -167,6 +170,8 @@ export function GameHUD({
   localPlayerId,
   muted,
   micMuted,
+  localSpeaking,
+  audioBlocked,
   voiceStatus,
   nearbyVoicePeers,
   showMobileControls,
@@ -188,6 +193,7 @@ export function GameHUD({
   onOpenRoundEnd,
   onToggleMute,
   onToggleMicMute,
+  onResumeVoiceAudio,
   onToggleMobileControls,
   onTriggerInteract,
   onTriggerDrop,
@@ -289,8 +295,8 @@ export function GameHUD({
     >
       {/* === MINIMAL TOP BAR: Only Menu (☰) Left & Balance Card Right === */}
       <div dir="ltr" className="flex items-start justify-between gap-3">
-        {/* TOP-LEFT CORNER: Touch-Friendly Hamburger Menu Button (☰) */}
-        <div className="pointer-events-auto relative">
+        {/* TOP-LEFT CORNER: Touch-Friendly Hamburger Menu Button (☰) + Audio Unlock Pill if blocked */}
+        <div className="pointer-events-auto relative flex items-center gap-2">
           <button
             type="button"
             style={{ touchAction: "none" }}
@@ -309,11 +315,27 @@ export function GameHUD({
             {room && !isMenuVisible && (
               <span
                 className={`absolute -right-1 -top-1 h-3 w-3 rounded-full border-2 border-white ${
-                  room.mode === "firebase" ? "bg-emerald-500" : "bg-amber-400"
+                  localSpeaking
+                    ? "animate-ping bg-emerald-400"
+                    : room.mode === "firebase"
+                      ? "bg-emerald-500"
+                      : "bg-amber-400"
                 }`}
               />
             )}
           </button>
+
+          {room && audioBlocked && !isMenuVisible && !uiModalOpen && (
+            <button
+              type="button"
+              style={{ touchAction: "none" }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={onResumeVoiceAudio}
+              className="animate-pulse cursor-pointer rounded-2xl border-2 border-amber-300 bg-amber-400 px-3 py-2 text-xs font-black text-slate-950 shadow-lg transition hover:bg-amber-300 active:scale-95"
+            >
+              🔊 تفعيل صوت الغرفة
+            </button>
+          )}
         </div>
 
         {/* TOP-RIGHT CORNER: Balance Card Only */}
@@ -581,16 +603,18 @@ export function GameHUD({
                   </div>
                 )}
 
-                {/* Nearby Voice Peers (shown inside menu if in room & teammates nearby) */}
+                {/* Nearby Voice Peers Diagnostics (muted / speaking / connectionState) */}
                 {room && nearbyVoicePeers.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 pt-0.5">
                     {nearbyVoicePeers.map((peer) => (
                       <div
                         key={peer.playerId}
                         className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-black ${
-                          peer.audible && !peer.micMuted
-                            ? "border-emerald-300 bg-emerald-100 text-emerald-900"
-                            : "border-slate-200 bg-slate-100 text-slate-700"
+                          peer.speaking && !peer.micMuted
+                            ? "border-emerald-400 bg-emerald-500 text-white"
+                            : peer.audible && !peer.micMuted
+                              ? "border-emerald-300 bg-emerald-100 text-emerald-900"
+                              : "border-slate-200 bg-slate-100 text-slate-700"
                         }`}
                       >
                         <span
@@ -601,13 +625,35 @@ export function GameHUD({
                         <span>
                           {peer.micMuted
                             ? "🔇"
-                            : peer.audible
-                              ? `🔊 ${Math.round(peer.gain * 100)}%`
-                              : "بعيد"}
+                            : peer.speaking
+                              ? "🗣️"
+                              : peer.audible
+                                ? `🔊 ${Math.round(peer.gain * 100)}%`
+                                : "بعيد"}
+                        </span>
+                        <span className="text-[10px] opacity-85">
+                          {peer.connectionState === "connected"
+                            ? "🟢"
+                            : peer.connectionState === "connecting"
+                              ? "🟡"
+                              : peer.connectionState === "failed" ||
+                                  peer.connectionState === "disconnected"
+                                ? "🔴"
+                                : "⚪"}
                         </span>
                       </div>
                     ))}
                   </div>
+                )}
+
+                {room && audioBlocked && (
+                  <button
+                    type="button"
+                    onClick={onResumeVoiceAudio}
+                    className="w-full cursor-pointer rounded-xl border-2 border-amber-300 bg-amber-400 px-3 py-1.5 text-xs font-black text-slate-950 shadow transition hover:bg-amber-300 active:scale-98"
+                  >
+                    🔊 تفعيل صوت اللاعبين (فك الحظر)
+                  </button>
                 )}
               </div>
 

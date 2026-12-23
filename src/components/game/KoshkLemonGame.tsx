@@ -297,6 +297,8 @@ export function KoshkLemonGame() {
 
   const [micMuted, setMicMuted] = useState<boolean>(false);
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
+  const [localSpeaking, setLocalSpeaking] = useState<boolean>(false);
+  const [audioBlocked, setAudioBlocked] = useState<boolean>(false);
   const [proximityRange, setProximityRange] = useState<number>(
     DEFAULT_PROXIMITY_DISTANCE
   );
@@ -640,6 +642,8 @@ export function KoshkLemonGame() {
       }
       setLoopbackTest(false);
       setNearbyVoicePeers([]);
+      setLocalSpeaking(false);
+      setAudioBlocked(false);
       setVoiceStatus("idle");
     };
     // Intentionally recreate manager only when room code/mode or localPlayerId changes
@@ -836,7 +840,7 @@ export function KoshkLemonGame() {
     return () => window.clearInterval(timer);
   }, [room?.code, room?.mode, localPlayerId, micMuted]);
 
-  // Real-time 3D distance calculation + GainNode falloff update for every room teammate
+  // Real-time 3D distance, proximity volume & live diagnostics (muted, speaking, connectionState, audioBlocked)
   useEffect(() => {
     if (!room?.code || !localPlayerId) return;
     const timer = window.setInterval(() => {
@@ -852,26 +856,37 @@ export function KoshkLemonGame() {
         const remotePos: [number, number, number] = live?.position ??
           p.position ?? [PLAYER_SPAWN.x + 1.5, PLAYER_SPAWN.y, PLAYER_SPAWN.z];
         const distance = computeDistance3D(myPos, remotePos);
+        const inRange = distance <= proximityRange;
         const rawGain = computeProximityGain(distance, proximityRange);
         const peerMuted = Boolean(live ? live.micMuted : p.micMuted);
         const effectiveGain = peerMuted ? 0 : rawGain;
 
         manager?.setPeerGain(p.id, effectiveGain);
+        const diag = manager?.getPeerDiagnostics(p.id) ?? {
+          connected: false,
+          connectionState: "new" as RTCPeerConnectionState,
+          speaking: false,
+          audioBlocked: false,
+        };
 
-        if (distance <= proximityRange) {
-          peers.push({
-            playerId: p.id,
-            name: p.name,
-            color: p.color,
-            distance,
-            gain: effectiveGain,
-            audible: effectiveGain > 0.02,
-            micMuted: peerMuted,
-            connected: manager?.isPeerConnected(p.id) ?? false,
-          });
-        }
+        peers.push({
+          playerId: p.id,
+          name: p.name,
+          color: p.color,
+          distance,
+          gain: effectiveGain,
+          inRange,
+          audible: inRange && effectiveGain > 0.02,
+          micMuted: peerMuted,
+          speaking: !peerMuted && diag.speaking,
+          connected: diag.connected,
+          connectionState: diag.connectionState,
+          audioBlocked: diag.audioBlocked,
+        });
       }
 
+      setLocalSpeaking(manager?.isLocalSpeaking() ?? false);
+      setAudioBlocked(manager?.hasBlockedAudio() ?? false);
       setNearbyVoicePeers((prev) => {
         if (prev.length === 0 && peers.length === 0) return prev;
         return peers;
@@ -880,6 +895,31 @@ export function KoshkLemonGame() {
 
     return () => window.clearInterval(timer);
   }, [room?.code, localPlayerId, proximityRange]);
+
+  // Explicit user-gesture audio resume for mobile/desktop autoplay restrictions
+  const handleResumeVoiceAudio = useCallback(async () => {
+    const manager = voiceManagerRef.current;
+    if (!manager) return;
+    const unlocked = await manager.resumeAudio();
+    setAudioBlocked(!unlocked && manager.hasBlockedAudio());
+    if (unlocked) {
+      pushToast("🔊 تم تفعيل صوت الغرفة للجميع!", "info");
+    } else {
+      pushToast("اضغط مجدداً لتأكيد تفعيل الصوت في المتصفح", "warn");
+    }
+  }, [pushToast]);
+
+  // Unlock peer <audio> automatically on next pointer interaction whenever browser blocked autoplay
+  useEffect(() => {
+    if (!room?.code || !audioBlocked) return;
+    const onUserGesture = () => {
+      void voiceManagerRef.current?.resumeAudio().then((ok) => {
+        if (ok) setAudioBlocked(false);
+      });
+    };
+    window.addEventListener("pointerdown", onUserGesture, { once: true, passive: true });
+    return () => window.removeEventListener("pointerdown", onUserGesture);
+  }, [room?.code, audioBlocked]);
 
   const syncIfInRoom = useCallback(
     (
@@ -2489,6 +2529,9 @@ export function KoshkLemonGame() {
   );
 
   const handleToggleMicMute = useCallback(() => {
+    void voiceManagerRef.current?.resumeAudio().then((ok) => {
+      if (ok) setAudioBlocked(false);
+    });
     if (voiceStatus === "denied" || voiceStatus === "unavailable") {
       if (voiceManagerRef.current) {
         void voiceManagerRef.current.start();
@@ -2505,6 +2548,9 @@ export function KoshkLemonGame() {
   }, [voiceStatus, pushToast]);
 
   const handleRetryMic = useCallback(() => {
+    void voiceManagerRef.current?.resumeAudio().then((ok) => {
+      if (ok) setAudioBlocked(false);
+    });
     void voiceManagerRef.current?.start();
   }, []);
 
@@ -2611,6 +2657,8 @@ export function KoshkLemonGame() {
         localPlayerId={localPlayerId}
         muted={muted}
         micMuted={micMuted}
+        localSpeaking={localSpeaking}
+        audioBlocked={audioBlocked}
         voiceStatus={voiceStatus}
         nearbyVoicePeers={nearbyVoicePeers}
         showMobileControls={showMobileControls}
@@ -2646,6 +2694,9 @@ export function KoshkLemonGame() {
         onOpenRoundEnd={() => setEndModalOpen(true)}
         onToggleMute={() => setMuted((m) => !m)}
         onToggleMicMute={handleToggleMicMute}
+        onResumeVoiceAudio={() => {
+          void handleResumeVoiceAudio();
+        }}
         onToggleMobileControls={() => setShowMobileControls((v) => !v)}
         onTriggerInteract={handleTriggerInteract}
         onTriggerDrop={handleTriggerDrop}
@@ -2692,6 +2743,8 @@ export function KoshkLemonGame() {
         localPlayerId={localPlayerId}
         playerName={playerName}
         micMuted={micMuted}
+        localSpeaking={localSpeaking}
+        audioBlocked={audioBlocked}
         voiceStatus={voiceStatus}
         proximityRange={proximityRange}
         loopbackTest={loopbackTest}
@@ -2701,6 +2754,9 @@ export function KoshkLemonGame() {
         onPlayerNameChange={setPlayerName}
         onToggleMicMute={handleToggleMicMute}
         onRetryMic={handleRetryMic}
+        onResumeAudio={() => {
+          void handleResumeVoiceAudio();
+        }}
         onProximityRangeChange={setProximityRange}
         onToggleLoopbackTest={handleToggleLoopbackTest}
         onCreateRoom={handleCreateRoom}

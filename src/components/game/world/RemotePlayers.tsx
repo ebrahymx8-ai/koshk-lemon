@@ -49,6 +49,7 @@ function RemotePlayerAvatar({
   });
 
   const audible = Boolean(peerVoice?.audible && !peerVoice?.micMuted);
+  const speaking = Boolean(peerVoice?.speaking && !peerVoice?.micMuted);
 
   // Set initial world position once on mount; never overwrite via reactive JSX props
   useEffect(() => {
@@ -133,7 +134,11 @@ function RemotePlayerAvatar({
 
     if (voiceRingRef.current) {
       const t = state.clock.getElapsedTime();
-      const s = audible ? 1 + Math.sin(t * 9) * 0.18 : 1;
+      const s = speaking
+        ? 1.12 + Math.sin(t * 14) * 0.24
+        : audible
+          ? 1 + Math.sin(t * 9) * 0.14
+          : 1;
       voiceRingRef.current.scale.set(s, s, s);
     }
   });
@@ -147,7 +152,7 @@ function RemotePlayerAvatar({
       />
 
       {/* Floating Voice Proximity Ring above teammate head when within range */}
-      {peerVoice && (
+      {peerVoice && peerVoice.inRange && (
         <mesh
           ref={voiceRingRef}
           position={[0, 2.25, 0]}
@@ -155,9 +160,9 @@ function RemotePlayerAvatar({
         >
           <torusGeometry args={[0.24, 0.045, 8, 20]} />
           <meshStandardMaterial
-            color={audible ? "#22c55e" : "#94a3b8"}
-            emissive={audible ? "#4ade80" : "#000000"}
-            emissiveIntensity={audible ? 0.7 : 0}
+            color={speaking ? "#4ade80" : audible ? "#22c55e" : "#94a3b8"}
+            emissive={speaking ? "#22c55e" : audible ? "#4ade80" : "#000000"}
+            emissiveIntensity={speaking ? 1.05 : audible ? 0.6 : 0}
           />
         </mesh>
       )}
