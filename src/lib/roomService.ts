@@ -2,7 +2,6 @@ import {
   addDoc,
   collection,
   doc,
-  getDoc,
   onSnapshot,
   runTransaction,
   setDoc,
@@ -10,27 +9,37 @@ import {
 } from "firebase/firestore";
 import { getFirebaseDb, isFirebaseConfigured } from "@/lib/firebase";
 import {
+  DEFAULT_ACTIVE_BRANCH_ID,
   INITIAL_LEMON_PILE,
   MAX_ROOM_PLAYERS,
   createInitialBranches,
+  normalizeActiveBranchId,
 } from "@/lib/shopCatalog";
 import type {
+  BranchId,
   BranchesMap,
   HeldItem,
   LocalSaveSnapshot,
   RoomPlayer,
   RoomState,
   ShopItemId,
+  TouchScaleSettings,
   VoiceSignalMessage,
 } from "@/types/game";
 
 const LOCAL_STORAGE_PREFIX = "koshk-lemon-room:";
 const LOCAL_SAVE_KEY = "koshk-lemon-local-save-v3";
 const LEGACY_LOCAL_SAVE_KEY = "koshk-lemon-local-save-v2";
+const TOUCH_SCALE_STORAGE_KEY = "koshk-lemon-touch-scale-v1";
 const BROADCAST_CHANNEL_NAME = "koshk-lemon-rooms-v1";
 const PRESENCE_CHANNEL_NAME = "koshk-lemon-presence-v1";
 const VOICE_SIGNAL_CHANNEL_NAME = "koshk-lemon-voice-signals-v1";
 const PLAYER_COLORS = ["#ef4444", "#3b82f6", "#10b981"];
+
+export const HEARTBEAT_INTERVAL_MS = 12_000;
+export const PLAYER_STALE_TIMEOUT_MS = 35_000;
+export const OFFLINE_GRACE_MS = 8_000;
+export const HOST_LEFT_CLOSED_REASON = "تم إغلاق الغرفة لأن المضيف غادر";
 
 export interface PlayerPresencePayload {
   playerId: string;
@@ -42,6 +51,9 @@ export interface PlayerPresencePayload {
   heldItem?: HeldItem;
   tool?: "none" | "scoop" | "basket";
   pickNonce?: number;
+  online: boolean;
+  lastSeen: number;
+  kicked?: boolean;
   updatedAt: number;
   receivedAt?: number;
 }
@@ -54,14 +66,85 @@ export function createLocalPlayerId(): string {
   return `p-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function normalizeBranches(input?: Partial<BranchesMap>): BranchesMap {
+export function clampIconScale(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.round(Math.max(0.75, Math.min(1.5, value)) * 100) / 100;
+}
+
+export function readTouchScaleSettings(): TouchScaleSettings {
+  if (typeof window === "undefined") {
+    return { moveIconScale: 1, pickIconScale: 1 };
+  }
+  try {
+    const raw = window.localStorage.getItem(TOUCH_SCALE_STORAGE_KEY);
+    if (!raw) return { moveIconScale: 1, pickIconScale: 1 };
+    const parsed = JSON.parse(raw) as Partial<TouchScaleSettings>;
+    return {
+      moveIconScale: clampIconScale(parsed.moveIconScale ?? 1),
+      pickIconScale: clampIconScale(parsed.pickIconScale ?? 1),
+    };
+  } catch {
+    return { moveIconScale: 1, pickIconScale: 1 };
+  }
+}
+
+export function writeTouchScaleSettings(settings: TouchScaleSettings): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      TOUCH_SCALE_STORAGE_KEY,
+      JSON.stringify({
+        moveIconScale: clampIconScale(settings.moveIconScale),
+        pickIconScale: clampIconScale(settings.pickIconScale),
+      })
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function normalizeBranches(input?: Partial<Record<string, unknown>>): BranchesMap {
   const base = createInitialBranches();
-  if (!input) return base;
+  if (!input || typeof input !== "object") return base;
+  const src = input as Partial<
+    Record<
+      string,
+      { unlocked?: boolean; level?: number; hasWorker?: boolean } | undefined
+    >
+  >;
+  // Backward-compatible mapping from legacy branch keys
+  const awaliSrc = src.al_awali ?? src.north_street;
+  const aziziyahSrc = src.al_aziziyah ?? src.east_district;
+  const bathaSrc = src.batha_quraish ?? src.station_branch;
   return {
-    north_street: { ...base.north_street, ...(input.north_street ?? {}) },
-    east_district: { ...base.east_district, ...(input.east_district ?? {}) },
-    station_branch: { ...base.station_branch, ...(input.station_branch ?? {}) },
+    al_awali: { ...base.al_awali, ...(awaliSrc ?? {}), unlocked: true },
+    al_aziziyah: { ...base.al_aziziyah, ...(aziziyahSrc ?? {}) },
+    batha_quraish: { ...base.batha_quraish, ...(bathaSrc ?? {}) },
   };
+}
+
+function normalizePlayer(raw: Partial<RoomPlayer>, fallbackIndex: number): RoomPlayer {
+  const now = Date.now();
+  return {
+    id: raw.id ?? `p-unknown-${fallbackIndex}`,
+    name: raw.name ?? `بائع الليمون ${fallbackIndex + 1}`,
+    color: raw.color ?? PLAYER_COLORS[fallbackIndex % PLAYER_COLORS.length],
+    joinedAt: typeof raw.joinedAt === "number" ? raw.joinedAt : now,
+    position: raw.position,
+    rotationY: raw.rotationY,
+    micMuted: Boolean(raw.micMuted),
+    lastSeen: typeof raw.lastSeen === "number" ? raw.lastSeen : now,
+    online: raw.online !== false,
+    kicked: Boolean(raw.kicked),
+  };
+}
+
+export function isPlayerStale(player: RoomPlayer, now = Date.now()): boolean {
+  const age = now - (player.lastSeen || player.joinedAt || 0);
+  if (!player.online && age >= OFFLINE_GRACE_MS) {
+    return true;
+  }
+  return age >= PLAYER_STALE_TIMEOUT_MS;
 }
 
 export function readLocalSave(): LocalSaveSnapshot | null {
@@ -72,7 +155,8 @@ export function readLocalSave(): LocalSaveSnapshot | null {
       const parsed = JSON.parse(rawV3) as Partial<LocalSaveSnapshot>;
       return {
         balance: typeof parsed.balance === "number" ? Math.max(0, parsed.balance) : 0,
-        cupsServed: typeof parsed.cupsServed === "number" ? Math.max(0, parsed.cupsServed) : 0,
+        cupsServed:
+          typeof parsed.cupsServed === "number" ? Math.max(0, parsed.cupsServed) : 0,
         lemonPileCount:
           typeof parsed.lemonPileCount === "number"
             ? Math.max(0, Math.min(INITIAL_LEMON_PILE, parsed.lemonPileCount))
@@ -82,7 +166,8 @@ export function readLocalSave(): LocalSaveSnapshot | null {
           typeof parsed.kioskLevel === "number"
             ? Math.max(1, Math.min(5, parsed.kioskLevel))
             : 1,
-        branches: normalizeBranches(parsed.branches),
+        activeBranchId: normalizeActiveBranchId(parsed.activeBranchId),
+        branches: normalizeBranches(parsed.branches as Record<string, unknown>),
         roundStartedAt:
           typeof parsed.roundStartedAt === "number" ? parsed.roundStartedAt : undefined,
         lastRoundSummary: parsed.lastRoundSummary ?? null,
@@ -95,14 +180,16 @@ export function readLocalSave(): LocalSaveSnapshot | null {
     const legacy = JSON.parse(rawLegacy) as Partial<LocalSaveSnapshot>;
     return {
       balance: typeof legacy.balance === "number" ? Math.max(0, legacy.balance) : 0,
-      cupsServed: typeof legacy.cupsServed === "number" ? Math.max(0, legacy.cupsServed) : 0,
+      cupsServed:
+        typeof legacy.cupsServed === "number" ? Math.max(0, legacy.cupsServed) : 0,
       lemonPileCount: INITIAL_LEMON_PILE,
       ownedUpgrades: Array.isArray(legacy.ownedUpgrades) ? legacy.ownedUpgrades : [],
       kioskLevel:
         typeof legacy.kioskLevel === "number"
           ? Math.max(1, Math.min(5, legacy.kioskLevel))
           : 1,
-      branches: normalizeBranches(legacy.branches),
+      activeBranchId: DEFAULT_ACTIVE_BRANCH_ID,
+      branches: normalizeBranches(legacy.branches as Record<string, unknown>),
       roundStartedAt: Date.now(),
       lastRoundSummary: null,
     };
@@ -130,12 +217,28 @@ export function clearLocalSave(): void {
   }
 }
 
-function normalizeRoom(raw: RoomState): RoomState {
+function normalizeRoom(raw: Partial<RoomState>): RoomState {
+  const players = Array.isArray(raw.players)
+    ? raw.players.map((p, idx) => normalizePlayer(p, idx))
+    : [];
+  const hostId = raw.hostId || players[0]?.id || "";
   return {
-    ...raw,
-    kioskLevel: typeof raw.kioskLevel === "number" ? raw.kioskLevel : 1,
-    branches: normalizeBranches(raw.branches),
+    code: raw.code ?? "0000",
+    mode: raw.mode === "firebase" ? "firebase" : "local",
+    hostId,
+    closed: Boolean(raw.closed),
+    closedReason: raw.closedReason,
+    kickedPlayerIds: Array.isArray(raw.kickedPlayerIds) ? raw.kickedPlayerIds : [],
+    activeBranchId: normalizeActiveBranchId(raw.activeBranchId),
+    sharedBalance: typeof raw.sharedBalance === "number" ? raw.sharedBalance : 0,
+    cupsServed: typeof raw.cupsServed === "number" ? raw.cupsServed : 0,
+    lemonPileCount:
+      typeof raw.lemonPileCount === "number" ? raw.lemonPileCount : INITIAL_LEMON_PILE,
     ownedUpgrades: Array.isArray(raw.ownedUpgrades) ? raw.ownedUpgrades : [],
+    kioskLevel: typeof raw.kioskLevel === "number" ? raw.kioskLevel : 1,
+    branches: normalizeBranches(raw.branches as Record<string, unknown>),
+    players,
+    updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
   };
 }
 
@@ -144,7 +247,7 @@ function readLocalRoom(code: string): RoomState | null {
   try {
     const raw = window.localStorage.getItem(`${LOCAL_STORAGE_PREFIX}${code}`);
     if (!raw) return null;
-    return normalizeRoom(JSON.parse(raw) as RoomState);
+    return normalizeRoom(JSON.parse(raw) as Partial<RoomState>);
   } catch {
     return null;
   }
@@ -182,6 +285,7 @@ export async function createRoom(
     lemonPileCount: number;
     ownedUpgrades: ShopItemId[];
     kioskLevel: number;
+    activeBranchId: BranchId;
     branches: BranchesMap;
   }
 ): Promise<RoomActionResult> {
@@ -192,17 +296,24 @@ export async function createRoom(
     name: playerName.trim() || "بائع الليمون 1",
     color: PLAYER_COLORS[0],
     joinedAt: now,
+    lastSeen: now,
+    online: true,
+    kicked: false,
   };
 
   const initialRoom: RoomState = {
     code,
     mode: isFirebaseConfigured ? "firebase" : "local",
+    hostId: playerId,
+    closed: false,
+    kickedPlayerIds: [],
+    activeBranchId: normalizeActiveBranchId(seedState?.activeBranchId),
     sharedBalance: seedState?.balance ?? 0,
     cupsServed: seedState?.cupsServed ?? 0,
     lemonPileCount: seedState?.lemonPileCount ?? INITIAL_LEMON_PILE,
     ownedUpgrades: seedState?.ownedUpgrades ?? [],
     kioskLevel: seedState?.kioskLevel ?? 1,
-    branches: normalizeBranches(seedState?.branches),
+    branches: normalizeBranches(seedState?.branches as Record<string, unknown>),
     players: [host],
     updatedAt: now,
   };
@@ -234,6 +345,7 @@ export async function joinRoom(
     return { ok: false, error: "أدخل رمز غرفة مكون من 4 أرقام." };
   }
 
+  const now = Date.now();
   const db = getFirebaseDb();
   if (db) {
     try {
@@ -243,25 +355,55 @@ export async function joinRoom(
         if (!snap.exists()) {
           throw new Error("NOT_FOUND");
         }
-        const data = normalizeRoom(snap.data() as RoomState);
-        const players = Array.isArray(data.players) ? [...data.players] : [];
-        const existingIdx = players.findIndex((p) => p.id === playerId);
+        const data = normalizeRoom(snap.data() as Partial<RoomState>);
+        if (data.closed) {
+          throw new Error("ROOM_CLOSED");
+        }
+        if (data.kickedPlayerIds?.includes(playerId)) {
+          throw new Error("PLAYER_KICKED");
+        }
+
+        // Prune stale players during join; close room if host has already timed out
+        const activePlayers = data.players.filter((p) => !isPlayerStale(p, now));
+        const hostStillPresent = activePlayers.some((p) => p.id === data.hostId);
+        if (!hostStillPresent) {
+          tx.set(ref, {
+            ...data,
+            closed: true,
+            closedReason: HOST_LEFT_CLOSED_REASON,
+            players: [],
+            updatedAt: now,
+          });
+          throw new Error("ROOM_CLOSED");
+        }
+
+        const existingIdx = activePlayers.findIndex((p) => p.id === playerId);
         if (existingIdx === -1) {
-          if (players.length >= MAX_ROOM_PLAYERS) {
+          if (activePlayers.length >= MAX_ROOM_PLAYERS) {
             throw new Error("ROOM_FULL");
           }
-          players.push({
+          activePlayers.push({
             id: playerId,
-            name: playerName.trim() || `بائع الليمون ${players.length + 1}`,
-            color: PLAYER_COLORS[players.length % PLAYER_COLORS.length],
-            joinedAt: Date.now(),
+            name: playerName.trim() || `بائع الليمون ${activePlayers.length + 1}`,
+            color: PLAYER_COLORS[activePlayers.length % PLAYER_COLORS.length],
+            joinedAt: now,
+            lastSeen: now,
+            online: true,
+            kicked: false,
           });
+        } else {
+          activePlayers[existingIdx] = {
+            ...activePlayers[existingIdx],
+            lastSeen: now,
+            online: true,
+            kicked: false,
+          };
         }
         const nextRoom: RoomState = {
           ...data,
           mode: "firebase",
-          players,
-          updatedAt: Date.now(),
+          players: activePlayers,
+          updatedAt: now,
         };
         tx.set(ref, nextRoom);
         return nextRoom;
@@ -270,6 +412,12 @@ export async function joinRoom(
     } catch (err) {
       if (err instanceof Error && err.message === "NOT_FOUND") {
         return { ok: false, error: "لم يتم العثور على غرفة بهذا الرمز." };
+      }
+      if (err instanceof Error && err.message === "ROOM_CLOSED") {
+        return { ok: false, error: "تم إغلاق هذه الغرفة لأن المضيف غادر." };
+      }
+      if (err instanceof Error && err.message === "PLAYER_KICKED") {
+        return { ok: false, error: "تم طردك من هذه الغرفة بواسطة المضيف." };
       }
       if (err instanceof Error && err.message === "ROOM_FULL") {
         return { ok: false, error: "الغرفة ممتلئة (الحد الأقصى 3 لاعبين)." };
@@ -282,6 +430,10 @@ export async function joinRoom(
     const demoRoom: RoomState = {
       code,
       mode: "local",
+      hostId: playerId,
+      closed: false,
+      kickedPlayerIds: [],
+      activeBranchId: DEFAULT_ACTIVE_BRANCH_ID,
       sharedBalance: 0,
       cupsServed: 0,
       lemonPileCount: INITIAL_LEMON_PILE,
@@ -293,32 +445,64 @@ export async function joinRoom(
           id: playerId,
           name: playerName.trim() || "بائع الليمون 1",
           color: PLAYER_COLORS[0],
-          joinedAt: Date.now(),
+          joinedAt: now,
+          lastSeen: now,
+          online: true,
+          kicked: false,
         },
       ],
-      updatedAt: Date.now(),
+      updatedAt: now,
     };
     writeLocalRoom(demoRoom);
     return { ok: true, room: demoRoom };
   }
 
-  const players = [...existing.players];
-  if (!players.some((p) => p.id === playerId)) {
-    if (players.length >= MAX_ROOM_PLAYERS) {
+  if (existing.closed) {
+    return { ok: false, error: "تم إغلاق هذه الغرفة لأن المضيف غادر." };
+  }
+  if (existing.kickedPlayerIds?.includes(playerId)) {
+    return { ok: false, error: "تم طردك من هذه الغرفة بواسطة المضيف." };
+  }
+
+  const activePlayers = existing.players.filter((p) => !isPlayerStale(p, now));
+  if (!activePlayers.some((p) => p.id === existing.hostId)) {
+    writeLocalRoom({
+      ...existing,
+      closed: true,
+      closedReason: HOST_LEFT_CLOSED_REASON,
+      players: [],
+      updatedAt: now,
+    });
+    return { ok: false, error: "تم إغلاق هذه الغرفة لأن المضيف غادر." };
+  }
+
+  const existingIdx = activePlayers.findIndex((p) => p.id === playerId);
+  if (existingIdx === -1) {
+    if (activePlayers.length >= MAX_ROOM_PLAYERS) {
       return { ok: false, error: "الغرفة ممتلئة (الحد الأقصى 3 لاعبين)." };
     }
-    players.push({
+    activePlayers.push({
       id: playerId,
-      name: playerName.trim() || `بائع الليمون ${players.length + 1}`,
-      color: PLAYER_COLORS[players.length % PLAYER_COLORS.length],
-      joinedAt: Date.now(),
+      name: playerName.trim() || `بائع الليمون ${activePlayers.length + 1}`,
+      color: PLAYER_COLORS[activePlayers.length % PLAYER_COLORS.length],
+      joinedAt: now,
+      lastSeen: now,
+      online: true,
+      kicked: false,
     });
+  } else {
+    activePlayers[existingIdx] = {
+      ...activePlayers[existingIdx],
+      lastSeen: now,
+      online: true,
+      kicked: false,
+    };
   }
 
   const nextRoom: RoomState = {
     ...existing,
-    players,
-    updatedAt: Date.now(),
+    players: activePlayers,
+    updatedAt: now,
   };
   writeLocalRoom(nextRoom);
   return { ok: true, room: nextRoom };
@@ -329,21 +513,41 @@ export async function leaveRoom(
   playerId: string,
   mode: "firebase" | "local"
 ): Promise<void> {
+  const now = Date.now();
   if (mode === "firebase") {
     const db = getFirebaseDb();
     if (db) {
       try {
         const ref = doc(db, "rooms", code);
-        const snap = await getDoc(ref);
-        if (snap.exists()) {
-          const data = normalizeRoom(snap.data() as RoomState);
-          const remaining = data.players.filter((p) => p.id !== playerId);
-          await setDoc(ref, {
-            ...data,
-            players: remaining,
-            updatedAt: Date.now(),
-          });
-        }
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) return;
+          const data = normalizeRoom(snap.data() as Partial<RoomState>);
+          if (data.closed) return;
+
+          if (data.hostId === playerId) {
+            tx.set(ref, {
+              ...data,
+              closed: true,
+              closedReason: HOST_LEFT_CLOSED_REASON,
+              players: [],
+              updatedAt: now,
+            });
+          } else {
+            const remaining = data.players.filter((p) => p.id !== playerId);
+            tx.set(ref, {
+              ...data,
+              players: remaining,
+              updatedAt: now,
+            });
+          }
+        });
+        const presenceRef = doc(db, "rooms", code, "presence", playerId);
+        await setDoc(
+          presenceRef,
+          { playerId, online: false, lastSeen: now, updatedAt: now },
+          { merge: true }
+        );
         return;
       } catch {
         // Ignore network errors on leave
@@ -352,13 +556,288 @@ export async function leaveRoom(
   }
 
   const localRoom = readLocalRoom(code);
-  if (!localRoom) return;
-  const remaining = localRoom.players.filter((p) => p.id !== playerId);
+  if (!localRoom || localRoom.closed) return;
+  if (localRoom.hostId === playerId) {
+    writeLocalRoom({
+      ...localRoom,
+      closed: true,
+      closedReason: HOST_LEFT_CLOSED_REASON,
+      players: [],
+      updatedAt: now,
+    });
+  } else {
+    const remaining = localRoom.players.filter((p) => p.id !== playerId);
+    writeLocalRoom({
+      ...localRoom,
+      players: remaining,
+      updatedAt: now,
+    });
+  }
+}
+
+export async function kickPlayerFromRoom(
+  code: string,
+  mode: "firebase" | "local",
+  hostId: string,
+  targetPlayerId: string
+): Promise<boolean> {
+  if (!targetPlayerId || targetPlayerId === hostId) return false;
+  const now = Date.now();
+
+  if (mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      try {
+        const ref = doc(db, "rooms", code);
+        const didKick = await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) return false;
+          const data = normalizeRoom(snap.data() as Partial<RoomState>);
+          if (data.closed || data.hostId !== hostId) return false;
+          const kickedSet = new Set(data.kickedPlayerIds ?? []);
+          kickedSet.add(targetPlayerId);
+          const remaining = data.players.filter((p) => p.id !== targetPlayerId);
+          tx.set(ref, {
+            ...data,
+            players: remaining,
+            kickedPlayerIds: Array.from(kickedSet),
+            updatedAt: now,
+          });
+          return true;
+        });
+        if (didKick) {
+          const targetPresenceRef = doc(db, "rooms", code, "presence", targetPlayerId);
+          await setDoc(
+            targetPresenceRef,
+            {
+              playerId: targetPlayerId,
+              kicked: true,
+              online: false,
+              lastSeen: now,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+        }
+        return didKick;
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  const localRoom = readLocalRoom(code);
+  if (!localRoom || localRoom.closed || localRoom.hostId !== hostId) return false;
+  const kickedSet = new Set(localRoom.kickedPlayerIds ?? []);
+  kickedSet.add(targetPlayerId);
   writeLocalRoom({
     ...localRoom,
-    players: remaining,
-    updatedAt: Date.now(),
+    players: localRoom.players.filter((p) => p.id !== targetPlayerId),
+    kickedPlayerIds: Array.from(kickedSet),
+    updatedAt: now,
   });
+  return true;
+}
+
+export async function sendPlayerHeartbeat(
+  code: string,
+  mode: "firebase" | "local",
+  playerId: string,
+  online: boolean
+): Promise<void> {
+  const now = Date.now();
+  if (mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      try {
+        const presenceRef = doc(db, "rooms", code, "presence", playerId);
+        await setDoc(
+          presenceRef,
+          { playerId, online, lastSeen: now, updatedAt: now },
+          { merge: true }
+        );
+
+        const roomRef = doc(db, "rooms", code);
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(roomRef);
+          if (!snap.exists()) return;
+          const data = normalizeRoom(snap.data() as Partial<RoomState>);
+          if (data.closed || data.kickedPlayerIds?.includes(playerId)) return;
+          const idx = data.players.findIndex((p) => p.id === playerId);
+          if (idx === -1) return;
+          const nextPlayers = [...data.players];
+          nextPlayers[idx] = {
+            ...nextPlayers[idx],
+            online,
+            lastSeen: now,
+          };
+          tx.set(roomRef, {
+            ...data,
+            players: nextPlayers,
+            updatedAt: now,
+          });
+        });
+        return;
+      } catch {
+        // Ignore transient network errors
+      }
+    }
+  }
+
+  const localRoom = readLocalRoom(code);
+  if (!localRoom || localRoom.closed || localRoom.kickedPlayerIds?.includes(playerId)) {
+    return;
+  }
+  const idx = localRoom.players.findIndex((p) => p.id === playerId);
+  if (idx === -1) return;
+  const nextPlayers = [...localRoom.players];
+  nextPlayers[idx] = {
+    ...nextPlayers[idx],
+    online,
+    lastSeen: now,
+  };
+  writeLocalRoom({
+    ...localRoom,
+    players: nextPlayers,
+    updatedAt: now,
+  });
+}
+
+export async function pruneStalePlayers(
+  code: string,
+  mode: "firebase" | "local"
+): Promise<void> {
+  const now = Date.now();
+  if (mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      try {
+        const roomRef = doc(db, "rooms", code);
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(roomRef);
+          if (!snap.exists()) return;
+          const data = normalizeRoom(snap.data() as Partial<RoomState>);
+          if (data.closed) return;
+
+          const host = data.players.find((p) => p.id === data.hostId);
+          if (!host || isPlayerStale(host, now)) {
+            tx.set(roomRef, {
+              ...data,
+              closed: true,
+              closedReason: HOST_LEFT_CLOSED_REASON,
+              players: [],
+              updatedAt: now,
+            });
+            return;
+          }
+
+          const activePlayers = data.players.filter((p) => !isPlayerStale(p, now));
+          if (activePlayers.length !== data.players.length) {
+            tx.set(roomRef, {
+              ...data,
+              players: activePlayers,
+              updatedAt: now,
+            });
+          }
+        });
+        return;
+      } catch {
+        // Ignore transient errors
+      }
+    }
+  }
+
+  const localRoom = readLocalRoom(code);
+  if (!localRoom || localRoom.closed) return;
+  const host = localRoom.players.find((p) => p.id === localRoom.hostId);
+  if (!host || isPlayerStale(host, now)) {
+    writeLocalRoom({
+      ...localRoom,
+      closed: true,
+      closedReason: HOST_LEFT_CLOSED_REASON,
+      players: [],
+      updatedAt: now,
+    });
+    return;
+  }
+  const activePlayers = localRoom.players.filter((p) => !isPlayerStale(p, now));
+  if (activePlayers.length !== localRoom.players.length) {
+    writeLocalRoom({
+      ...localRoom,
+      players: activePlayers,
+      updatedAt: now,
+    });
+  }
+}
+
+/**
+ * Best-effort immediate exit signal on pagehide / beforeunload.
+ * Uses both SDK leaveRoom and keepalive Firestore REST PATCH so closing the tab
+ * flushes host-close or guest-offline even during browser unload.
+ */
+export function signalImmediateExit(
+  code: string,
+  mode: "firebase" | "local",
+  playerId: string,
+  isHost: boolean
+): void {
+  void leaveRoom(code, playerId, mode);
+
+  if (mode === "firebase" && typeof fetch === "function") {
+    const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
+    const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
+    if (projectId && apiKey) {
+      const nowStr = String(Date.now());
+      try {
+        if (isHost) {
+          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+            projectId
+          )}/databases/(default)/documents/rooms/${encodeURIComponent(
+            code
+          )}?updateMask.fieldPaths=closed&updateMask.fieldPaths=closedReason&updateMask.fieldPaths=players&updateMask.fieldPaths=updatedAt&key=${encodeURIComponent(
+            apiKey
+          )}`;
+          void fetch(url, {
+            method: "PATCH",
+            keepalive: true,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              fields: {
+                closed: { booleanValue: true },
+                closedReason: { stringValue: HOST_LEFT_CLOSED_REASON },
+                players: { arrayValue: { values: [] } },
+                updatedAt: { integerValue: nowStr },
+              },
+            }),
+          });
+        } else {
+          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+            projectId
+          )}/databases/(default)/documents/rooms/${encodeURIComponent(
+            code
+          )}/presence/${encodeURIComponent(
+            playerId
+          )}?updateMask.fieldPaths=online&updateMask.fieldPaths=lastSeen&updateMask.fieldPaths=updatedAt&key=${encodeURIComponent(
+            apiKey
+          )}`;
+          void fetch(url, {
+            method: "PATCH",
+            keepalive: true,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              fields: {
+                online: { booleanValue: false },
+                lastSeen: { integerValue: nowStr },
+                updatedAt: { integerValue: nowStr },
+              },
+            }),
+          });
+        }
+      } catch {
+        // Ignore fetch errors during page unload
+      }
+    }
+  }
 }
 
 export async function syncRoomProgress(
@@ -371,10 +850,13 @@ export async function syncRoomProgress(
       | "lemonPileCount"
       | "ownedUpgrades"
       | "kioskLevel"
+      | "activeBranchId"
       | "branches"
     >
   >
 ): Promise<void> {
+  if (room.closed) return;
+
   const nextRoom: RoomState = {
     ...room,
     ...patch,
@@ -388,9 +870,10 @@ export async function syncRoomProgress(
         const ref = doc(db, "rooms", room.code);
         await runTransaction(db, async (tx) => {
           const snap = await tx.get(ref);
-          const current = snap.exists()
-            ? normalizeRoom(snap.data() as RoomState)
-            : nextRoom;
+          if (!snap.exists()) return;
+          const current = normalizeRoom(snap.data() as Partial<RoomState>);
+          // Never re-sync or overwrite a closed room
+          if (current.closed) return;
           const mergedUpgrades = Array.from(
             new Set([
               ...(current.ownedUpgrades ?? []),
@@ -411,6 +894,8 @@ export async function syncRoomProgress(
     }
   }
 
+  const localExisting = readLocalRoom(room.code);
+  if (localExisting?.closed) return;
   writeLocalRoom(nextRoom);
 }
 
@@ -428,9 +913,20 @@ export function subscribeToRoom(
         (snap) => {
           if (snap.exists()) {
             onUpdate({
-              ...normalizeRoom(snap.data() as RoomState),
+              ...normalizeRoom(snap.data() as Partial<RoomState>),
               mode: "firebase",
             });
+          } else {
+            // Room document deleted -> treat as closed by host
+            onUpdate(
+              normalizeRoom({
+                code,
+                mode: "firebase",
+                closed: true,
+                closedReason: HOST_LEFT_CLOSED_REASON,
+                players: [],
+              })
+            );
           }
         },
         () => {
@@ -444,7 +940,7 @@ export function subscribeToRoom(
   const handleStorage = (event: StorageEvent) => {
     if (event.key === `${LOCAL_STORAGE_PREFIX}${code}` && event.newValue) {
       try {
-        onUpdate(normalizeRoom(JSON.parse(event.newValue) as RoomState));
+        onUpdate(normalizeRoom(JSON.parse(event.newValue) as Partial<RoomState>));
       } catch {
         // Ignore malformed payloads
       }
@@ -458,7 +954,7 @@ export function subscribeToRoom(
       channel = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
       channel.onmessage = (evt: MessageEvent) => {
         if (evt.data?.type === "room-update" && evt.data?.code === code) {
-          onUpdate(normalizeRoom(evt.data.room as RoomState));
+          onUpdate(normalizeRoom(evt.data.room as Partial<RoomState>));
         }
       };
     }
@@ -487,6 +983,7 @@ export async function updatePlayerPresence(
   tool: "none" | "scoop" | "basket",
   pickNonce: number
 ): Promise<void> {
+  const now = Date.now();
   const payload: PlayerPresencePayload = {
     playerId,
     position: [
@@ -504,16 +1001,17 @@ export async function updatePlayerPresence(
     heldItem: { type: heldItem.type, count: heldItem.count },
     tool,
     pickNonce,
-    updatedAt: Date.now(),
+    online: true,
+    lastSeen: now,
+    updatedAt: now,
   };
 
   if (mode === "firebase") {
     const db = getFirebaseDb();
     if (db) {
       try {
-        // Lightweight per-player presence doc: avoids full-room transaction lock & economy re-renders
         const ref = doc(db, "rooms", code, "presence", playerId);
-        await setDoc(ref, payload);
+        await setDoc(ref, payload, { merge: true });
         return;
       } catch {
         // Ignore transient network errors for throttled presence ticks
@@ -536,10 +1034,15 @@ export function subscribeRoomPresence(
   code: string,
   mode: "firebase" | "local",
   localPlayerId: string,
-  onPresence: (payload: PlayerPresencePayload) => void
+  onPresence: (payload: PlayerPresencePayload) => void,
+  onLocalKicked?: () => void
 ): () => void {
   const handle = (raw: PlayerPresencePayload) => {
-    if (!raw || !raw.playerId || raw.playerId === localPlayerId) {
+    if (!raw || !raw.playerId) return;
+    if (raw.playerId === localPlayerId) {
+      if (raw.kicked) {
+        onLocalKicked?.();
+      }
       return;
     }
     const velocity: [number, number] = Array.isArray(raw.velocity)
@@ -552,7 +1055,8 @@ export function subscribeRoomPresence(
       heldItem: raw.heldItem ?? { type: "none", count: 0 },
       tool: raw.tool ?? "none",
       pickNonce: typeof raw.pickNonce === "number" ? raw.pickNonce : 0,
-      // Stamp local monotonic receipt time for skew-free dead reckoning
+      online: raw.online !== false,
+      lastSeen: typeof raw.lastSeen === "number" ? raw.lastSeen : raw.updatedAt ?? Date.now(),
       receivedAt: typeof performance !== "undefined" ? performance.now() : Date.now(),
     });
   };

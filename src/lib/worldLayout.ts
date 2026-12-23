@@ -22,9 +22,10 @@ export const STATION_POSITIONS = {
 };
 
 export const CUSTOMER_SLOTS: Vec3[] = [
-  { x: -1.15, y: 0.14, z: 2.55 },
-  { x: 0.0, y: 0.14, z: 2.55 },
-  { x: 1.15, y: 0.14, z: 2.55 },
+  { x: -1.4, y: 0.14, z: 2.55 },
+  { x: -0.47, y: 0.14, z: 2.55 },
+  { x: 0.47, y: 0.14, z: 2.55 },
+  { x: 1.4, y: 0.14, z: 2.55 },
 ];
 
 export interface ObstacleBox {

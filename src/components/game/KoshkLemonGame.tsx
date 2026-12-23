@@ -5,12 +5,14 @@ import dynamic from "next/dynamic";
 import {
   BRANCH_DEFINITIONS,
   CUP_JUICE_COST_ML,
+  DEFAULT_ACTIVE_BRANCH_ID,
   INITIAL_LEMON_PILE,
   MAX_BRANCH_LEVEL,
   MAX_KIOSK_LEVEL,
   createInitialBranches,
   getBranchDef,
   getBranchIncomePerTick,
+  getBranchMaxQueueSize,
   getBranchUpgradeCost,
   getCarryLimit,
   getChopsRequired,
@@ -24,17 +26,26 @@ import {
   getShopItem,
 } from "@/lib/shopCatalog";
 import {
+  HEARTBEAT_INTERVAL_MS,
+  HOST_LEFT_CLOSED_REASON,
+  clampIconScale,
   clearLocalSave,
   createLocalPlayerId,
   createRoom,
   joinRoom,
+  kickPlayerFromRoom,
   leaveRoom,
+  pruneStalePlayers,
   readLocalSave,
+  readTouchScaleSettings,
+  sendPlayerHeartbeat,
+  signalImmediateExit,
   subscribeRoomPresence,
   subscribeToRoom,
   syncRoomProgress,
   updatePlayerPresence,
   writeLocalSave,
+  writeTouchScaleSettings,
   type PlayerPresencePayload,
 } from "@/lib/roomService";
 import {
@@ -52,7 +63,7 @@ import type {
 import type { PlayerToolKind } from "@/components/game/world/PlayerCharacterModel";
 import { GameHUD } from "@/components/ui/GameHUD";
 import { ShopModal } from "@/components/ui/ShopModal";
-import { RoomModal } from "@/components/ui/RoomModal";
+import { RoomModal, type RoomExitNotice } from "@/components/ui/RoomModal";
 import { RoundEndModal } from "@/components/ui/RoundEndModal";
 import { MobileLandscapeGuard } from "@/components/ui/MobileLandscapeGuard";
 import type {
@@ -148,8 +159,15 @@ export function KoshkLemonGame() {
   const [lemonPileCount, setLemonPileCount] = useState<number>(INITIAL_LEMON_PILE);
   const [ownedUpgrades, setOwnedUpgrades] = useState<ShopItemId[]>([]);
   const [kioskLevel, setKioskLevel] = useState<number>(1);
+  const [activeBranchId, setActiveBranchId] = useState<BranchId>(
+    DEFAULT_ACTIVE_BRANCH_ID
+  );
   const [branches, setBranches] = useState<BranchesMap>(() => createInitialBranches());
   const hydratedRef = useRef<boolean>(false);
+
+  // Persisted mobile touch icon scale settings (0.75..1.5)
+  const [moveIconScale, setMoveIconScale] = useState<number>(1);
+  const [pickIconScale, setPickIconScale] = useState<number>(1);
 
   // Core loop & dropped items state
   const [heldItem, setHeldItem] = useState<HeldItem>({ type: "none", count: 0 });
@@ -199,7 +217,9 @@ export function KoshkLemonGame() {
   const [localPlayerId, setLocalPlayerId] = useState<string>("");
   const [playerName, setPlayerName] = useState<string>("بائع الليمون");
   const [room, setRoom] = useState<RoomState | null>(null);
+  const [roomExitNotice, setRoomExitNotice] = useState<RoomExitNotice | null>(null);
   const roomRef = useRef<RoomState | null>(null);
+  const voluntaryLeaveRef = useRef<boolean>(false);
 
   const [micMuted, setMicMuted] = useState<boolean>(false);
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
@@ -227,10 +247,13 @@ export function KoshkLemonGame() {
   });
   const remotePresenceRef = useRef<Map<string, PlayerPresencePayload>>(new Map());
 
-  // Hydrate local save & stable localPlayerId on mount without violating SSR prerender determinism
+  // Hydrate local save, touch icon scales & stable localPlayerId on mount without violating SSR prerender determinism
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setLocalPlayerId(getPlayerId());
+      const touchScales = readTouchScaleSettings();
+      setMoveIconScale(touchScales.moveIconScale);
+      setPickIconScale(touchScales.pickIconScale);
       const saved = readLocalSave();
       if (saved) {
         setBalance(saved.balance);
@@ -238,6 +261,7 @@ export function KoshkLemonGame() {
         setLemonPileCount(saved.lemonPileCount);
         setOwnedUpgrades(saved.ownedUpgrades);
         setKioskLevel(saved.kioskLevel);
+        setActiveBranchId(saved.activeBranchId);
         setBranches(saved.branches);
         roundStartedAtRef.current = saved.roundStartedAt ?? Date.now();
         if (saved.lemonPileCount <= 0 && saved.lastRoundSummary) {
@@ -253,7 +277,7 @@ export function KoshkLemonGame() {
     return () => window.clearTimeout(timer);
   }, [getPlayerId]);
 
-  // Persist progress locally whenever economy/upgrades/kiosk/branches/summary change
+  // Persist progress locally whenever economy/upgrades/kiosk/district/branches/summary change
   useEffect(() => {
     if (!hydratedRef.current) return;
     writeLocalSave({
@@ -262,6 +286,7 @@ export function KoshkLemonGame() {
       lemonPileCount,
       ownedUpgrades,
       kioskLevel,
+      activeBranchId,
       branches,
       roundStartedAt: roundStartedAtRef.current || Date.now(),
       lastRoundSummary: roundSummary,
@@ -272,6 +297,7 @@ export function KoshkLemonGame() {
     lemonPileCount,
     ownedUpgrades,
     kioskLevel,
+    activeBranchId,
     branches,
     roundSummary,
   ]);
@@ -300,20 +326,113 @@ export function KoshkLemonGame() {
     []
   );
 
-  // Subscribe to room updates when inside a room
+  const forceExitRoom = useCallback(
+    (notice: RoomExitNotice) => {
+      if (!roomRef.current) return;
+      roomRef.current = null;
+      remotePresenceRef.current.clear();
+      setRoom(null);
+      setShopOpen(false);
+      setRoomExitNotice(notice);
+      setRoomModalOpen(true);
+      if (typeof document !== "undefined" && document.pointerLockElement) {
+        try {
+          document.exitPointerLock();
+        } catch {
+          // Ignore pointer lock release errors
+        }
+      }
+      playGameSound("error", muted);
+      pushToast(notice.message, "warn");
+    },
+    [muted, pushToast]
+  );
+
+  // Subscribe to room updates when inside a room (handles host-closed room & kick eviction immediately)
   useEffect(() => {
     if (!room?.code) return;
     const unsubscribe = subscribeToRoom(room.code, room.mode, (updated) => {
+      if (updated.closed) {
+        if (!voluntaryLeaveRef.current) {
+          forceExitRoom({
+            tone: "closed",
+            message: updated.closedReason || HOST_LEFT_CLOSED_REASON,
+          });
+        }
+        return;
+      }
+
+      if (
+        localPlayerId &&
+        (updated.kickedPlayerIds?.includes(localPlayerId) ||
+          !updated.players.some((p) => p.id === localPlayerId))
+      ) {
+        if (!voluntaryLeaveRef.current) {
+          forceExitRoom({
+            tone: "kicked",
+            message: "تم طردك من الغرفة بواسطة المضيف.",
+          });
+        }
+        return;
+      }
+
       setRoom(updated);
       setBalance(updated.sharedBalance);
       setCupsServed(updated.cupsServed);
       setLemonPileCount(updated.lemonPileCount);
       setOwnedUpgrades(updated.ownedUpgrades);
       setKioskLevel(updated.kioskLevel);
+      setActiveBranchId(updated.activeBranchId);
       setBranches(updated.branches);
     });
     return unsubscribe;
-  }, [room?.code, room?.mode]);
+  }, [room?.code, room?.mode, localPlayerId, forceExitRoom]);
+
+  // Room heartbeat (every 12s), stale player/host pruning (35s), and immediate exit signals on unload/visibility
+  useEffect(() => {
+    if (!room?.code || room.closed || !localPlayerId) return;
+    const code = room.code;
+    const mode = room.mode;
+    const isHost = room.hostId === localPlayerId;
+    let exitSent = false;
+
+    void sendPlayerHeartbeat(code, mode, localPlayerId, true);
+
+    const heartbeatTimer = window.setInterval(() => {
+      if (roomRef.current?.closed) return;
+      const isVisible =
+        typeof document === "undefined" || document.visibilityState !== "hidden";
+      void sendPlayerHeartbeat(code, mode, localPlayerId, isVisible);
+      void pruneStalePlayers(code, mode);
+    }, HEARTBEAT_INTERVAL_MS);
+
+    const handlePageExit = () => {
+      if (exitSent || !roomRef.current || roomRef.current.closed) return;
+      exitSent = true;
+      signalImmediateExit(code, mode, localPlayerId, isHost);
+    };
+
+    const handleVisibilityChange = () => {
+      if (!roomRef.current || roomRef.current.closed) return;
+      if (document.visibilityState === "hidden") {
+        void sendPlayerHeartbeat(code, mode, localPlayerId, false);
+      } else {
+        exitSent = false;
+        void sendPlayerHeartbeat(code, mode, localPlayerId, true);
+      }
+    };
+
+    window.addEventListener("pagehide", handlePageExit);
+    window.addEventListener("beforeunload", handlePageExit);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(heartbeatTimer);
+      window.removeEventListener("pagehide", handlePageExit);
+      window.removeEventListener("beforeunload", handlePageExit);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [room?.code, room?.mode, room?.hostId, room?.closed, localPlayerId]);
 
   // Proximity Voice Chat lifecycle tied to active room
   useEffect(() => {
@@ -377,13 +496,21 @@ export function KoshkLemonGame() {
       localPlayerId,
       (payload) => {
         presenceMap.set(payload.playerId, payload);
+      },
+      () => {
+        if (!voluntaryLeaveRef.current) {
+          forceExitRoom({
+            tone: "kicked",
+            message: "تم طردك من الغرفة بواسطة المضيف.",
+          });
+        }
       }
     );
     return () => {
       unsubscribe();
       presenceMap.clear();
     };
-  }, [room?.code, room?.mode, localPlayerId]);
+  }, [room?.code, room?.mode, localPlayerId, forceExitRoom]);
 
   const activeTool: PlayerToolKind = useMemo(() => {
     if (
@@ -433,6 +560,7 @@ export function KoshkLemonGame() {
     let lastSentAt = 0;
 
     const sendIfNeeded = (force = false) => {
+      if (roomRef.current?.closed) return;
       if (inFlight) {
         queuedSend = true;
         return;
@@ -559,18 +687,19 @@ export function KoshkLemonGame() {
           | "lemonPileCount"
           | "ownedUpgrades"
           | "kioskLevel"
+          | "activeBranchId"
           | "branches"
         >
       >
     ) => {
       const currentRoom = roomRef.current;
-      if (!currentRoom) return;
+      if (!currentRoom || currentRoom.closed) return;
       void syncRoomProgress(currentRoom, patch);
     },
     []
   );
 
-  // Derived stats from upgrades + kiosk level
+  // Derived stats from upgrades + kiosk level + active Makkah district branch
   const carryLimit = useMemo(
     () => getCarryLimit(ownedUpgrades, kioskLevel),
     [ownedUpgrades, kioskLevel]
@@ -589,16 +718,20 @@ export function KoshkLemonGame() {
     [ownedUpgrades, kioskLevel]
   );
   const cupSellPrice = useMemo(
-    () => getCupSellPrice(ownedUpgrades, kioskLevel),
-    [ownedUpgrades, kioskLevel]
+    () => getCupSellPrice(ownedUpgrades, kioskLevel, activeBranchId),
+    [ownedUpgrades, kioskLevel, activeBranchId]
   );
   const patienceBonusSec = useMemo(
     () => getCustomerPatienceBonusSec(ownedUpgrades, kioskLevel),
     [ownedUpgrades, kioskLevel]
   );
   const customerSpawnMs = useMemo(
-    () => getCustomerSpawnIntervalMs(ownedUpgrades),
-    [ownedUpgrades]
+    () => getCustomerSpawnIntervalMs(ownedUpgrades, activeBranchId),
+    [ownedUpgrades, activeBranchId]
+  );
+  const maxQueueSize = useMemo(
+    () => getBranchMaxQueueSize(activeBranchId),
+    [activeBranchId]
   );
   const openBranchesCount = useMemo(
     () => Object.values(branches).filter((b) => b.unlocked).length,
@@ -648,14 +781,14 @@ export function KoshkLemonGame() {
     muted,
   ]);
 
-  // Periodically ensure 2-3 customers are lined up at the kiosk (paused once round ends)
+  // Periodically ensure customers are lined up according to the active district's density & queue cap
   useEffect(() => {
     if (roundEnded) return;
     const interval = window.setInterval(() => {
       setCustomers((prev) => {
-        if (prev.length >= 3) return prev;
+        if (prev.length >= maxQueueSize) return prev;
         const usedSlots = new Set(prev.map((c) => c.slotIndex));
-        const freeSlot = [1, 0, 2].find((s) => !usedSlots.has(s));
+        const freeSlot = [1, 2, 0, 3].find((s) => !usedSlots.has(s));
         if (freeSlot === undefined) return prev;
         const seq = customerSeqRef.current++;
         const template = CUSTOMER_PALETTE[seq % CUSTOMER_PALETTE.length];
@@ -677,7 +810,7 @@ export function KoshkLemonGame() {
       });
     }, customerSpawnMs);
     return () => window.clearInterval(interval);
-  }, [customerSpawnMs, patienceBonusSec, roundEnded]);
+  }, [customerSpawnMs, maxQueueSize, patienceBonusSec, roundEnded]);
 
   // Customer patience countdown: pure state transition once arrived (frozen on round end)
   useEffect(() => {
@@ -1261,6 +1394,40 @@ export function KoshkLemonGame() {
     pushToast(`⛺ تمت ترقية الكشك إلى المستوى ${nextLevel}!`, "gold");
   }, [kioskLevel, balance, muted, pushToast, syncIfInRoom]);
 
+  // Select active district branch (updates cup pricing & customer queue rate immediately and syncs to Firestore)
+  const handleSelectBranch = useCallback(
+    (branchId: BranchId) => {
+      const def = getBranchDef(branchId);
+      setActiveBranchId(branchId);
+      syncIfInRoom({ activeBranchId: branchId });
+      playGameSound("pick", muted);
+      pushToast(
+        `${def.icon} فرع ${def.name} (${def.tierLabel}) — السعر ×${def.priceMultiplier} • الزبائن ×${def.customerRate}`,
+        "gold"
+      );
+    },
+    [muted, pushToast, syncIfInRoom]
+  );
+
+  // Mobile touch icon scale handlers (immediate visual apply + localStorage persistence)
+  const handleMoveIconScaleChange = useCallback(
+    (scale: number) => {
+      const clamped = clampIconScale(scale);
+      setMoveIconScale(clamped);
+      writeTouchScaleSettings({ moveIconScale: clamped, pickIconScale });
+    },
+    [pickIconScale]
+  );
+
+  const handlePickIconScaleChange = useCallback(
+    (scale: number) => {
+      const clamped = clampIconScale(scale);
+      setPickIconScale(clamped);
+      writeTouchScaleSettings({ moveIconScale, pickIconScale: clamped });
+    },
+    [moveIconScale]
+  );
+
   // Branch handlers
   const handleUnlockBranch = useCallback(
     (branchId: BranchId) => {
@@ -1350,6 +1517,7 @@ export function KoshkLemonGame() {
     setLemonPileCount(INITIAL_LEMON_PILE);
     setOwnedUpgrades([]);
     setKioskLevel(1);
+    setActiveBranchId(DEFAULT_ACTIVE_BRANCH_ID);
     setBranches(freshBranches);
     setHeldItem({ type: "none", count: 0 });
     setDroppedItems([]);
@@ -1371,6 +1539,7 @@ export function KoshkLemonGame() {
       lemonPileCount: INITIAL_LEMON_PILE,
       ownedUpgrades: [],
       kioskLevel: 1,
+      activeBranchId: DEFAULT_ACTIVE_BRANCH_ID,
       branches: freshBranches,
     });
     pushToast("🔄 تمت إعادة الضبط إلى البداية (0 ريال)", "info");
@@ -1378,12 +1547,15 @@ export function KoshkLemonGame() {
 
   // Room handlers
   const handleCreateRoom = useCallback(async () => {
+    voluntaryLeaveRef.current = false;
+    setRoomExitNotice(null);
     const res = await createRoom(getPlayerId(), playerName, {
       balance,
       cupsServed,
       lemonPileCount,
       ownedUpgrades,
       kioskLevel,
+      activeBranchId,
       branches,
     });
     if (res.ok && res.room) {
@@ -1398,12 +1570,15 @@ export function KoshkLemonGame() {
     lemonPileCount,
     ownedUpgrades,
     kioskLevel,
+    activeBranchId,
     branches,
     pushToast,
   ]);
 
   const handleJoinRoom = useCallback(
     async (code: string): Promise<string | null> => {
+      voluntaryLeaveRef.current = false;
+      setRoomExitNotice(null);
       const res = await joinRoom(code, getPlayerId(), playerName);
       if (!res.ok || !res.room) {
         return res.error ?? "تعذّر الانضمام للغرفة.";
@@ -1414,6 +1589,7 @@ export function KoshkLemonGame() {
       setLemonPileCount(res.room.lemonPileCount);
       setOwnedUpgrades(res.room.ownedUpgrades);
       setKioskLevel(res.room.kioskLevel);
+      setActiveBranchId(res.room.activeBranchId);
       setBranches(res.room.branches);
       pushToast(`👥 انضممت إلى الغرفة #${res.room.code}`, "info");
       return null;
@@ -1423,10 +1599,38 @@ export function KoshkLemonGame() {
 
   const handleLeaveRoom = useCallback(async () => {
     if (!room) return;
+    const wasHost = room.hostId === getPlayerId();
+    voluntaryLeaveRef.current = true;
     await leaveRoom(room.code, getPlayerId(), room.mode);
     setRoom(null);
-    pushToast("غادرت الغرفة الجماعية", "info");
+    pushToast(
+      wasHost ? "تم إغلاق الغرفة ومغادرتها" : "غادرت الغرفة الجماعية",
+      "info"
+    );
   }, [room, getPlayerId, pushToast]);
+
+  const handleKickPlayer = useCallback(
+    async (targetPlayerId: string) => {
+      const currentRoom = roomRef.current;
+      const myId = getPlayerId();
+      if (!currentRoom || currentRoom.hostId !== myId || targetPlayerId === myId) {
+        return;
+      }
+      const targetName =
+        currentRoom.players.find((p) => p.id === targetPlayerId)?.name ?? "اللاعب";
+      const ok = await kickPlayerFromRoom(
+        currentRoom.code,
+        currentRoom.mode,
+        myId,
+        targetPlayerId
+      );
+      if (ok) {
+        playGameSound("angry", muted);
+        pushToast(`🚫 تم طرد ${targetName} من الغرفة`, "warn");
+      }
+    },
+    [getPlayerId, muted, pushToast]
+  );
 
   const handleToggleMicMute = useCallback(() => {
     if (voiceStatus === "denied" || voiceStatus === "unavailable") {
@@ -1513,20 +1717,31 @@ export function KoshkLemonGame() {
         pitcherJuiceMl={prep.pitcherJuiceMl}
         maxPitcherMl={maxPitcherMl}
         kioskLevel={kioskLevel}
+        activeBranchId={activeBranchId}
+        cupSellPrice={cupSellPrice}
         openBranchesCount={openBranchesCount}
         heldItem={heldItem}
         carryLimit={carryLimit}
         interactTarget={interactTarget}
         uiModalOpen={uiModalOpen}
         room={room}
+        localPlayerId={localPlayerId}
         muted={muted}
         micMuted={micMuted}
         voiceStatus={voiceStatus}
         nearbyVoicePeers={nearbyVoicePeers}
         showMobileControls={showMobileControls}
+        moveIconScale={moveIconScale}
+        pickIconScale={pickIconScale}
         roundEnded={roundEnded}
         toasts={toasts}
         mobileInputRef={mobileInputRef}
+        onSelectBranch={handleSelectBranch}
+        onMoveIconScaleChange={handleMoveIconScaleChange}
+        onPickIconScaleChange={handlePickIconScaleChange}
+        onKickPlayer={(targetId) => {
+          void handleKickPlayer(targetId);
+        }}
         onOpenShop={() => {
           setRoomModalOpen(false);
           setShopOpen(true);
@@ -1549,8 +1764,10 @@ export function KoshkLemonGame() {
         cupSellPrice={cupSellPrice}
         ownedUpgrades={ownedUpgrades}
         kioskLevel={kioskLevel}
+        activeBranchId={activeBranchId}
         branches={branches}
         roomCode={room?.code ?? null}
+        onSelectBranch={handleSelectBranch}
         onBuyItem={handleBuyItem}
         onUpgradeKiosk={handleUpgradeKiosk}
         onUnlockBranch={handleUnlockBranch}
@@ -1570,6 +1787,8 @@ export function KoshkLemonGame() {
         proximityRange={proximityRange}
         loopbackTest={loopbackTest}
         nearbyVoicePeers={nearbyVoicePeers}
+        exitNotice={roomExitNotice}
+        onDismissExitNotice={() => setRoomExitNotice(null)}
         onPlayerNameChange={setPlayerName}
         onToggleMicMute={handleToggleMicMute}
         onRetryMic={handleRetryMic}
@@ -1578,6 +1797,7 @@ export function KoshkLemonGame() {
         onCreateRoom={handleCreateRoom}
         onJoinRoom={handleJoinRoom}
         onLeaveRoom={handleLeaveRoom}
+        onKickPlayer={handleKickPlayer}
         onClose={() => setRoomModalOpen(false)}
       />
 

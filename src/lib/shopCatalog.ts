@@ -1,12 +1,25 @@
+import {
+  BRANCH_DEFINITIONS,
+  DEFAULT_ACTIVE_BRANCH_ID,
+  createInitialBranches,
+  getBranchDef,
+  normalizeActiveBranchId,
+} from "@/lib/branchConfig";
 import type {
-  BranchDefinition,
   BranchId,
-  BranchesMap,
   KioskLevelDefinition,
   ShopCategory,
   ShopItem,
   ShopItemId,
 } from "@/types/game";
+
+export {
+  BRANCH_DEFINITIONS,
+  DEFAULT_ACTIVE_BRANCH_ID,
+  createInitialBranches,
+  getBranchDef,
+  normalizeActiveBranchId,
+};
 
 export const INITIAL_LEMON_PILE = 100000;
 export const CUP_JUICE_COST_ML = 100;
@@ -320,56 +333,6 @@ export const KIOSK_LEVELS: KioskLevelDefinition[] = [
   },
 ];
 
-export const BRANCH_DEFINITIONS: BranchDefinition[] = [
-  {
-    id: "north_street",
-    name: "فرع الشارع الشمالي",
-    description: "كشك فرعي نشيط على الرصيف المقابل للشارع الرئيسي.",
-    openCost: 400,
-    baseUpgradeCost: 220,
-    workerCost: 260,
-    baseIncomePerTick: 14,
-    icon: "🏪",
-    accent: "#ef4444",
-    worldPosition: [-15, 0, 18.2],
-    rotationY: Math.PI,
-  },
-  {
-    id: "east_district",
-    name: "فرع الحي الشرقي",
-    description: "فرع مزدحم وسط بيوت الحي الشرقي بدخل تلقائي ممتاز.",
-    openCost: 700,
-    baseUpgradeCost: 360,
-    workerCost: 380,
-    baseIncomePerTick: 24,
-    icon: "🏡",
-    accent: "#3b82f6",
-    worldPosition: [16.5, 0, 1.4],
-    rotationY: 0,
-  },
-  {
-    id: "station_branch",
-    name: "فرع المحطة",
-    description: "أكبر فروعك عند محطة الشارع الغربي بأعلى عائد دوري!",
-    openCost: 1100,
-    baseUpgradeCost: 520,
-    workerCost: 540,
-    baseIncomePerTick: 38,
-    icon: "🚉",
-    accent: "#10b981",
-    worldPosition: [-18.5, 0, 1.4],
-    rotationY: 0,
-  },
-];
-
-export function createInitialBranches(): BranchesMap {
-  return {
-    north_street: { unlocked: false, level: 1, hasWorker: false },
-    east_district: { unlocked: false, level: 1, hasWorker: false },
-    station_branch: { unlocked: false, level: 1, hasWorker: false },
-  };
-}
-
 export function getShopItem(id: ShopItemId): ShopItem {
   const found = SHOP_ITEMS.find((item) => item.id === id);
   if (!found) {
@@ -381,14 +344,6 @@ export function getShopItem(id: ShopItemId): ShopItem {
 export function getKioskLevelDef(level: number): KioskLevelDefinition {
   const clamped = Math.max(1, Math.min(MAX_KIOSK_LEVEL, Math.floor(level)));
   return KIOSK_LEVELS[clamped - 1] ?? KIOSK_LEVELS[0];
-}
-
-export function getBranchDef(id: BranchId): BranchDefinition {
-  const found = BRANCH_DEFINITIONS.find((b) => b.id === id);
-  if (!found) {
-    throw new Error(`Unknown branch: ${id}`);
-  }
-  return found;
 }
 
 export function getBranchUpgradeCost(id: BranchId, currentLevel: number): number {
@@ -439,7 +394,11 @@ export function getMaxPitcherJuiceMl(owned: ShopItemId[], kioskLevel = 1): numbe
   return cap;
 }
 
-export function getCupSellPrice(owned: ShopItemId[], kioskLevel = 1): number {
+export function getCupSellPrice(
+  owned: ShopItemId[],
+  kioskLevel = 1,
+  activeBranchId: BranchId = DEFAULT_ACTIVE_BRANCH_ID
+): number {
   let price = BASE_CUP_PRICE_SAR + getKioskLevelDef(kioskLevel).priceBonus;
   if (owned.includes("addon_ice")) price += 3;
   if (owned.includes("addon_mint")) price += 5;
@@ -447,7 +406,8 @@ export function getCupSellPrice(owned: ShopItemId[], kioskLevel = 1): number {
   if (owned.includes("addon_luxury_bottles")) price += 14;
   if (owned.includes("ice_mint_blender")) price += 4;
   if (owned.includes("promo_campaign")) price += 4;
-  return price;
+  const branch = getBranchDef(activeBranchId);
+  return Math.max(1, Math.round(price * branch.priceMultiplier));
 }
 
 export function getCustomerPatienceBonusSec(
@@ -461,10 +421,20 @@ export function getCustomerPatienceBonusSec(
   return bonus;
 }
 
-export function getCustomerSpawnIntervalMs(owned: ShopItemId[]): number {
+export function getCustomerSpawnIntervalMs(
+  owned: ShopItemId[],
+  activeBranchId: BranchId = DEFAULT_ACTIVE_BRANCH_ID
+): number {
   let ms = 5000;
   if (owned.includes("neon_sign")) ms -= 800;
   if (owned.includes("loudspeaker")) ms -= 800;
   if (owned.includes("promo_campaign")) ms -= 900;
-  return Math.max(2200, ms);
+  const branch = getBranchDef(activeBranchId);
+  return Math.max(1200, Math.round(Math.max(2200, ms) / branch.customerRate));
+}
+
+export function getBranchMaxQueueSize(
+  activeBranchId: BranchId = DEFAULT_ACTIVE_BRANCH_ID
+): number {
+  return getBranchDef(activeBranchId).maxQueueSize;
 }

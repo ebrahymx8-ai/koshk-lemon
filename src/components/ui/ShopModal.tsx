@@ -8,6 +8,7 @@ import {
   MAX_KIOSK_LEVEL,
   SHOP_CATEGORY_LABELS,
   SHOP_ITEMS,
+  getBranchDef,
   getBranchIncomePerTick,
   getBranchUpgradeCost,
 } from "@/lib/shopCatalog";
@@ -26,8 +27,10 @@ interface ShopModalProps {
   cupSellPrice: number;
   ownedUpgrades: ShopItemId[];
   kioskLevel: number;
+  activeBranchId: BranchId;
   branches: BranchesMap;
   roomCode: string | null;
+  onSelectBranch: (branchId: BranchId) => void;
   onBuyItem: (itemId: ShopItemId) => void;
   onUpgradeKiosk: () => void;
   onUnlockBranch: (branchId: BranchId) => void;
@@ -53,8 +56,10 @@ export function ShopModal({
   cupSellPrice,
   ownedUpgrades,
   kioskLevel,
+  activeBranchId,
   branches,
   roomCode,
+  onSelectBranch,
   onBuyItem,
   onUpgradeKiosk,
   onUnlockBranch,
@@ -66,6 +71,8 @@ export function ShopModal({
   const [activeTab, setActiveTab] = useState<ShopTab>("gathering");
 
   if (!open) return null;
+
+  const activeBranch = getBranchDef(activeBranchId);
 
   const visibleItems =
     activeTab !== "kiosk" && activeTab !== "branches"
@@ -95,7 +102,11 @@ export function ShopModal({
               🛒 متجر كشك الليمون
             </h2>
             <p className="text-xs font-bold text-amber-100 sm:text-sm">
-              المتجر مفتوح من البداية • سعر بيع الكوب الآن:{" "}
+              الحي النشط:{" "}
+              <span className="font-black text-white">
+                {activeBranch.icon} {activeBranch.name} ({activeBranch.tierLabel})
+              </span>{" "}
+              • سعر الكوب:{" "}
               <span className="font-black text-yellow-200">{cupSellPrice} ريال</span>
             </p>
           </div>
@@ -297,16 +308,17 @@ export function ShopModal({
             </div>
           )}
 
-          {/* === BRANCHES TAB === */}
+          {/* === BRANCHES & DISTRICTS TAB === */}
           {activeTab === "branches" && (
             <div className="space-y-3">
               <div className="rounded-2xl border-2 border-sky-300 bg-sky-50 p-3.5 text-xs font-extrabold text-sky-950 sm:text-sm">
-                🗺️ افتح فروعاً جديدة على امتداد الشارع والحي! كل فرع مفتوح يظهر
-                في العالم 3D ويدرّ دخلاً تلقائياً مستمراً إلى رصيدك المشترك.
+                🗺️ اختر الحي النشط لتغيير التسعير وسرعة الطوابير فوراً (ومتزامن مع
+                الغرفة)، أو افتح وطوّر فروع الأحياء لدخل تلقائي مستمر!
               </div>
 
               {BRANCH_DEFINITIONS.map((def) => {
                 const bState = branches[def.id];
+                const isSelectedBranch = activeBranchId === def.id;
                 const income = getBranchIncomePerTick(def.id, bState);
                 const missingOpen = Math.max(0, def.openCost - balance);
                 const canOpen = !bState.unlocked && balance >= def.openCost;
@@ -322,9 +334,11 @@ export function ShopModal({
                   <div
                     key={def.id}
                     className={`rounded-2xl border-2 p-4 ${
-                      bState.unlocked
-                        ? "border-emerald-400 bg-emerald-50/75"
-                        : "border-slate-200 bg-white"
+                      isSelectedBranch
+                        ? "border-amber-500 bg-amber-50/80 shadow-md"
+                        : bState.unlocked
+                          ? "border-emerald-400 bg-emerald-50/75"
+                          : "border-slate-200 bg-white"
                     }`}
                   >
                     <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
@@ -340,46 +354,67 @@ export function ShopModal({
                             <h3 className="text-base font-black text-slate-900">
                               {def.name}
                             </h3>
-                            {bState.unlocked ? (
+                            <span className="rounded-full bg-slate-900 px-2.5 py-0.5 text-[11px] font-black text-amber-300">
+                              {def.tierLabel}
+                            </span>
+                            <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-900">
+                              السعر ×{def.priceMultiplier}
+                            </span>
+                            <span className="rounded-full bg-sky-100 px-2.5 py-0.5 text-[11px] font-extrabold text-sky-900">
+                              الزبائن ×{def.customerRate} (طابور {def.maxQueueSize})
+                            </span>
+                            {bState.unlocked && (
                               <span className="rounded-full bg-emerald-500 px-2.5 py-0.5 text-[11px] font-black text-white">
                                 مستوى {bState.level}/{MAX_BRANCH_LEVEL} • +{income}{" "}
                                 ريال / 6ث
                               </span>
-                            ) : (
-                              <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800">
-                                دخل مبدئي: +{def.baseIncomePerTick} ريال / 6ث
-                              </span>
                             )}
                           </div>
-                          <p className="mt-0.5 text-xs font-medium text-slate-600 sm:text-sm">
+                          <p className="mt-1 text-xs font-medium text-slate-600 sm:text-sm">
                             {def.description}
                           </p>
                         </div>
                       </div>
 
-                      {!bState.unlocked && (
-                        <div className="flex shrink-0 flex-col items-stretch sm:items-end">
+                      <div className="flex shrink-0 flex-col items-stretch gap-1.5 sm:items-end">
+                        {isSelectedBranch ? (
+                          <span className="inline-flex items-center justify-center rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-slate-950 shadow sm:text-sm">
+                            ✓ الحي النشط حالياً
+                          </span>
+                        ) : (
                           <button
                             type="button"
-                            disabled={!canOpen}
-                            onClick={() => onUnlockBranch(def.id)}
-                            className={`rounded-xl px-4 py-2 text-xs font-black shadow transition sm:text-sm ${
-                              canOpen
-                                ? "cursor-pointer bg-gradient-to-b from-emerald-400 to-emerald-600 text-white hover:brightness-105 active:scale-95"
-                                : "cursor-not-allowed bg-slate-300 text-slate-600"
-                            }`}
+                            onClick={() => onSelectBranch(def.id)}
+                            className="cursor-pointer rounded-xl bg-gradient-to-b from-sky-500 to-blue-600 px-4 py-2 text-xs font-black text-white shadow transition hover:brightness-110 active:scale-95 sm:text-sm"
                           >
-                            {canOpen
-                              ? `فتح الفرع (${def.openCost} ريال)`
-                              : `غير كافٍ (${def.openCost} ريال)`}
+                            📍 اختيار هذا الفرع
                           </button>
-                          {!canOpen && (
-                            <span className="mt-1 text-center text-[11px] font-extrabold text-red-600 sm:text-left">
-                              ينقصك {missingOpen} ريال للفتح
-                            </span>
-                          )}
-                        </div>
-                      )}
+                        )}
+
+                        {!bState.unlocked && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={!canOpen}
+                              onClick={() => onUnlockBranch(def.id)}
+                              className={`rounded-xl px-4 py-1.5 text-xs font-black shadow transition ${
+                                canOpen
+                                  ? "cursor-pointer bg-gradient-to-b from-emerald-400 to-emerald-600 text-white hover:brightness-105 active:scale-95"
+                                  : "cursor-not-allowed bg-slate-300 text-slate-600"
+                              }`}
+                            >
+                              {canOpen
+                                ? `فتح كشك تلقائي (${def.openCost} ريال)`
+                                : `كشك تلقائي (${def.openCost} ريال)`}
+                            </button>
+                            {!canOpen && (
+                              <span className="text-center text-[11px] font-extrabold text-red-600 sm:text-left">
+                                ينقصك {missingOpen} ريال للفتح
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
                     </div>
 
                     {/* Branch Management Controls when Unlocked */}

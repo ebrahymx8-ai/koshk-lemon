@@ -44,12 +44,16 @@ export interface ShopItem {
   effectLabel: string;
 }
 
-export type BranchId = "north_street" | "east_district" | "station_branch";
+export type BranchId = "al_awali" | "al_aziziyah" | "batha_quraish";
 
 export interface BranchDefinition {
   id: BranchId;
   name: string;
+  tierLabel: string;
   description: string;
+  priceMultiplier: number;
+  customerRate: number;
+  maxQueueSize: number;
   openCost: number;
   baseUpgradeCost: number;
   workerCost: number;
@@ -129,7 +133,9 @@ export interface RoomPlayer {
   position?: [number, number, number];
   rotationY?: number;
   micMuted?: boolean;
-  lastSeen?: number;
+  lastSeen: number;
+  online: boolean;
+  kicked?: boolean;
 }
 
 export type VoiceStatus =
@@ -163,6 +169,11 @@ export interface VoiceSignalMessage {
 export interface RoomState {
   code: string;
   mode: "firebase" | "local";
+  hostId: string;
+  closed?: boolean;
+  closedReason?: string;
+  kickedPlayerIds?: string[];
+  activeBranchId: BranchId;
   sharedBalance: number;
   cupsServed: number;
   lemonPileCount: number;
@@ -171,6 +182,11 @@ export interface RoomState {
   branches: BranchesMap;
   players: RoomPlayer[];
   updatedAt: number;
+}
+
+export interface TouchScaleSettings {
+  moveIconScale: number;
+  pickIconScale: number;
 }
 
 export interface RoundSummary {
@@ -188,6 +204,7 @@ export interface LocalSaveSnapshot {
   lemonPileCount: number;
   ownedUpgrades: ShopItemId[];
   kioskLevel: number;
+  activeBranchId: BranchId;
   branches: BranchesMap;
   roundStartedAt?: number;
   lastRoundSummary?: RoundSummary | null;

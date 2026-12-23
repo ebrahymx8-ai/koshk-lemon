@@ -2,8 +2,13 @@
 
 import { useState } from "react";
 import { isFirebaseConfigured } from "@/lib/firebase";
-import { MAX_ROOM_PLAYERS } from "@/lib/shopCatalog";
+import { MAX_ROOM_PLAYERS, getBranchDef } from "@/lib/shopCatalog";
 import type { NearbyVoicePeer, RoomState, VoiceStatus } from "@/types/game";
+
+export interface RoomExitNotice {
+  tone: "kicked" | "closed";
+  message: string;
+}
 
 interface RoomModalProps {
   open: boolean;
@@ -15,6 +20,8 @@ interface RoomModalProps {
   proximityRange: number;
   loopbackTest: boolean;
   nearbyVoicePeers: NearbyVoicePeer[];
+  exitNotice: RoomExitNotice | null;
+  onDismissExitNotice: () => void;
   onPlayerNameChange: (name: string) => void;
   onToggleMicMute: () => void;
   onRetryMic: () => void;
@@ -23,6 +30,7 @@ interface RoomModalProps {
   onCreateRoom: () => Promise<void>;
   onJoinRoom: (code: string) => Promise<string | null>;
   onLeaveRoom: () => Promise<void>;
+  onKickPlayer: (targetPlayerId: string) => Promise<void>;
   onClose: () => void;
 }
 
@@ -62,6 +70,8 @@ export function RoomModal({
   proximityRange,
   loopbackTest,
   nearbyVoicePeers,
+  exitNotice,
+  onDismissExitNotice,
   onPlayerNameChange,
   onToggleMicMute,
   onRetryMic,
@@ -70,20 +80,25 @@ export function RoomModal({
   onCreateRoom,
   onJoinRoom,
   onLeaveRoom,
+  onKickPlayer,
   onClose,
 }: RoomModalProps) {
   const [joinCode, setJoinCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const [kickingId, setKickingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   if (!open) return null;
 
+  const isHost = Boolean(room && room.hostId === localPlayerId);
+  const roomBranch = room ? getBranchDef(room.activeBranchId) : null;
   const otherPlayersCount = room
     ? room.players.filter((p) => p.id !== localPlayerId).length
     : 0;
 
   const handleCreate = async () => {
     setError(null);
+    onDismissExitNotice();
     setBusy(true);
     try {
       await onCreateRoom();
@@ -95,6 +110,7 @@ export function RoomModal({
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    onDismissExitNotice();
     setBusy(true);
     try {
       const errMsg = await onJoinRoom(joinCode);
@@ -111,6 +127,15 @@ export function RoomModal({
       await onLeaveRoom();
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleKick = async (targetId: string) => {
+    setKickingId(targetId);
+    try {
+      await onKickPlayer(targetId);
+    } finally {
+      setKickingId(null);
     }
   };
 
@@ -144,6 +169,32 @@ export function RoomModal({
         </div>
 
         <div className="space-y-4 overflow-y-auto p-6">
+          {/* Exit Notice Banner (Kicked or Host Closed Room) */}
+          {!room && exitNotice && (
+            <div
+              className={`flex items-start justify-between gap-3 rounded-2xl border-2 px-4 py-3 text-sm font-black shadow-sm ${
+                exitNotice.tone === "kicked"
+                  ? "border-red-400 bg-red-50 text-red-800"
+                  : "border-amber-400 bg-amber-50 text-amber-950"
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-lg">
+                  {exitNotice.tone === "kicked" ? "🚫" : "🚪"}
+                </span>
+                <span>{exitNotice.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={onDismissExitNotice}
+                className="cursor-pointer rounded-lg px-2 py-0.5 text-xs font-black opacity-75 hover:opacity-100"
+                aria-label="إخفاء الإشعار"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
           {/* Mode Status Chip */}
           <div
             className={`rounded-2xl border px-4 py-2.5 text-xs font-bold ${
@@ -176,6 +227,11 @@ export function RoomModal({
                   <div className="font-mono text-3xl font-black tracking-[0.25em] text-slate-900">
                     {room.code}
                   </div>
+                  {roomBranch && (
+                    <div className="mt-1 text-xs font-extrabold text-sky-800">
+                      {roomBranch.icon} الحي النشط: {roomBranch.name} ({roomBranch.tierLabel})
+                    </div>
+                  )}
                 </div>
                 <div className="text-left">
                   <div className="text-xs font-bold text-amber-700">
@@ -263,19 +319,26 @@ export function RoomModal({
                   </span>
                 </div>
                 <div className="space-y-2">
-                  {room.players.map((p, idx) => {
+                  {room.players.map((p) => {
                     const isSelf = p.id === localPlayerId;
+                    const isPlayerHost = p.id === room.hostId;
                     const peer = nearbyVoicePeers.find((n) => n.playerId === p.id);
                     return (
                       <div
                         key={p.id}
-                        className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5"
                       >
                         <div className="flex items-center gap-2.5">
                           <span
-                            className="h-3.5 w-3.5 rounded-full"
+                            className="relative h-3.5 w-3.5 rounded-full"
                             style={{ backgroundColor: p.color }}
-                          />
+                          >
+                            <span
+                              className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border border-white ${
+                                p.online ? "bg-emerald-500" : "bg-slate-400"
+                              }`}
+                            />
+                          </span>
                           <span className="font-bold text-slate-900">
                             {p.name} {isSelf ? "(أنت)" : ""}
                           </span>
@@ -313,8 +376,18 @@ export function RoomModal({
                             </span>
                           )}
                           <span className="text-[11px] font-bold text-slate-500">
-                            {idx === 0 ? "مضيف" : "شريك"}
+                            {isPlayerHost ? "مضيف" : "شريك"}
                           </span>
+                          {isHost && !isSelf && (
+                            <button
+                              type="button"
+                              disabled={kickingId === p.id}
+                              onClick={() => handleKick(p.id)}
+                              className="cursor-pointer rounded-lg bg-red-500 px-2.5 py-1 text-xs font-black text-white transition hover:bg-red-600 active:scale-95 disabled:opacity-50"
+                            >
+                              {kickingId === p.id ? "جاري الطرد..." : "طرد"}
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -329,7 +402,7 @@ export function RoomModal({
                   onClick={handleLeave}
                   className="cursor-pointer rounded-xl bg-red-100 px-4 py-2 text-sm font-black text-red-700 hover:bg-red-200 disabled:opacity-50"
                 >
-                  مغادرة الغرفة
+                  {isHost ? "مغادرة وإغلاق الغرفة" : "مغادرة الغرفة"}
                 </button>
                 <button
                   type="button"

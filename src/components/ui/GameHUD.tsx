@@ -2,13 +2,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  BRANCH_DEFINITIONS,
   INITIAL_LEMON_PILE,
   MAX_ROOM_PLAYERS,
   formatCompactLemonCount,
   formatLemonCount,
+  getBranchDef,
 } from "@/lib/shopCatalog";
 import { requestLandscapeFullscreen } from "@/components/ui/MobileLandscapeGuard";
 import type {
+  BranchId,
   FloatingToast,
   HeldItem,
   InteractTarget,
@@ -25,20 +28,29 @@ interface GameHUDProps {
   pitcherJuiceMl: number;
   maxPitcherMl: number;
   kioskLevel: number;
+  activeBranchId: BranchId;
+  cupSellPrice: number;
   openBranchesCount: number;
   heldItem: HeldItem;
   carryLimit: number;
   interactTarget: InteractTarget | null;
   uiModalOpen: boolean;
   room: RoomState | null;
+  localPlayerId: string;
   muted: boolean;
   micMuted: boolean;
   voiceStatus: VoiceStatus;
   nearbyVoicePeers: NearbyVoicePeer[];
   showMobileControls: boolean;
+  moveIconScale: number;
+  pickIconScale: number;
   roundEnded: boolean;
   toasts: FloatingToast[];
   mobileInputRef: React.MutableRefObject<MobileInputState>;
+  onSelectBranch: (branchId: BranchId) => void;
+  onMoveIconScaleChange: (scale: number) => void;
+  onPickIconScaleChange: (scale: number) => void;
+  onKickPlayer: (playerId: string) => void;
   onOpenShop: () => void;
   onOpenRoom: () => void;
   onOpenRoundEnd: () => void;
@@ -99,20 +111,29 @@ export function GameHUD({
   pitcherJuiceMl,
   maxPitcherMl,
   kioskLevel,
+  activeBranchId,
+  cupSellPrice,
   openBranchesCount,
   heldItem,
   carryLimit,
   interactTarget,
   uiModalOpen,
   room,
+  localPlayerId,
   muted,
   micMuted,
   voiceStatus,
   nearbyVoicePeers,
   showMobileControls,
+  moveIconScale,
+  pickIconScale,
   roundEnded,
   toasts,
   mobileInputRef,
+  onSelectBranch,
+  onMoveIconScaleChange,
+  onPickIconScaleChange,
+  onKickPlayer,
   onOpenShop,
   onOpenRoom,
   onOpenRoundEnd,
@@ -134,10 +155,18 @@ export function GameHUD({
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const isMenuVisible = menuOpen && !uiModalOpen;
 
+  const activeBranch = getBranchDef(activeBranchId);
+  const isHost = Boolean(room && room.hostId === localPlayerId);
+
+  const joystickSizePx = Math.round(128 * moveIconScale);
+  const knobSizePx = Math.round(52 * moveIconScale);
+  const pickBtnSizePx = Math.round(80 * pickIconScale);
+  const dropBtnSizePx = Math.round(64 * pickIconScale);
+
   const updateJoystickFromPoint = (clientX: number, clientY: number) => {
     const center = joystickCenterRef.current;
     if (!center) return;
-    const maxRadius = 38;
+    const maxRadius = 38 * moveIconScale;
     const rawDx = clientX - center.x;
     const rawDy = clientY - center.y;
     const dist = Math.hypot(rawDx, rawDy);
@@ -148,7 +177,7 @@ export function GameHUD({
 
     setKnobOffset({ x: nx, y: ny });
 
-    const deadzone = 12;
+    const deadzone = 12 * moveIconScale;
     mobileInputRef.current.forward = ny < -deadzone;
     mobileInputRef.current.backward = ny > deadzone;
     mobileInputRef.current.left = nx < -deadzone;
@@ -293,6 +322,14 @@ export function GameHUD({
 
             {/* Compact Status Bar inside Menu */}
             <div className="grid grid-cols-2 gap-1.5 rounded-2xl border-2 border-yellow-200 bg-amber-50/90 p-2.5 text-xs font-extrabold text-slate-700">
+              <span className="col-span-2 flex items-center justify-between text-amber-950">
+                <span>
+                  {activeBranch.icon} الحي: {activeBranch.name} ({activeBranch.tierLabel})
+                </span>
+                <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-black">
+                  {cupSellPrice} ريال/كوب
+                </span>
+              </span>
               <span className="col-span-2">
                 🍋 الجبل: {formatLemonCount(lemonPileCount)} /{" "}
                 {formatCompactLemonCount(INITIAL_LEMON_PILE)}
@@ -307,6 +344,45 @@ export function GameHUD({
                   🗺️ الفروع: {openBranchesCount}
                 </span>
               )}
+            </div>
+
+            {/* Active District / Branch Switcher */}
+            <div className="space-y-1.5 rounded-2xl border-2 border-emerald-200 bg-emerald-50/60 p-2.5">
+              <div className="flex items-center justify-between text-[11px] font-black text-emerald-950">
+                <span>📍 اختيار الحي والفرع</span>
+                <span className="text-[10px] font-bold text-emerald-700">
+                  السعر ×{activeBranch.priceMultiplier} • زبائن ×{activeBranch.customerRate}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {BRANCH_DEFINITIONS.map((b) => {
+                  const selected = b.id === activeBranchId;
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => onSelectBranch(b.id)}
+                      className={`flex cursor-pointer flex-col items-center rounded-xl border-2 px-1.5 py-1.5 text-center transition active:scale-95 ${
+                        selected
+                          ? "border-emerald-500 bg-emerald-600 text-white shadow"
+                          : "border-emerald-200 bg-white text-slate-800 hover:bg-emerald-50"
+                      }`}
+                    >
+                      <span className="text-sm leading-none">{b.icon}</span>
+                      <span className="mt-0.5 text-[11px] font-black leading-tight">
+                        {b.name}
+                      </span>
+                      <span
+                        className={`text-[9px] font-bold ${
+                          selected ? "text-emerald-100" : "text-slate-500"
+                        }`}
+                      >
+                        ×{b.priceMultiplier} سعر
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Primary Actions: Shop & Online Room */}
@@ -382,6 +458,55 @@ export function GameHUD({
                 </kbd>
               </button>
 
+              {/* Room Players Roster inside Menu (with Host Kick button) */}
+              {room && room.players.length > 0 && (
+                <div className="space-y-1.5 rounded-2xl border-2 border-sky-200 bg-sky-50/70 p-2.5">
+                  <div className="flex items-center justify-between text-[11px] font-black text-sky-950">
+                    <span>👥 لاعبو الغرفة #{room.code}</span>
+                    <span>
+                      {room.players.length}/{MAX_ROOM_PLAYERS}
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    {room.players.map((p) => {
+                      const isSelf = p.id === localPlayerId;
+                      const isPlayerHost = p.id === room.hostId;
+                      return (
+                        <div
+                          key={p.id}
+                          className="flex items-center justify-between gap-2 rounded-xl bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 shadow-2xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span
+                              className={`h-2 w-2 shrink-0 rounded-full ${
+                                p.online ? "bg-emerald-500" : "bg-slate-400"
+                              }`}
+                            />
+                            <span className="truncate">
+                              {p.name} {isSelf ? "(أنت)" : ""}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <span className="text-[10px] font-extrabold text-slate-500">
+                              {isPlayerHost ? "مضيف" : "شريك"}
+                            </span>
+                            {isHost && !isSelf && (
+                              <button
+                                type="button"
+                                onClick={() => onKickPlayer(p.id)}
+                                className="cursor-pointer rounded-lg bg-red-500 px-2 py-0.5 text-[10px] font-black text-white transition hover:bg-red-600 active:scale-95"
+                              >
+                                طرد
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Nearby Voice Peers (shown inside menu if in room & teammates nearby) */}
               {room && nearbyVoicePeers.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
@@ -410,6 +535,59 @@ export function GameHUD({
                   ))}
                 </div>
               )}
+            </div>
+
+            {/* Settings: Mobile Touch Icon Sizes (Move Joystick & Pick/Interact) */}
+            <div className="space-y-2.5 rounded-2xl border-2 border-slate-200 bg-slate-50/90 p-3">
+              <div className="text-xs font-black text-slate-900">
+                ⚙️ إعدادات حجم أزرار الجوال
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] font-extrabold text-slate-700">
+                  <span>🕹️ أيقونة المشي: {Math.round(moveIconScale * 100)}%</span>
+                  <button
+                    type="button"
+                    onClick={() => onMoveIconScaleChange(1)}
+                    className="cursor-pointer rounded-lg bg-slate-200 px-2 py-0.5 text-[10px] font-black text-slate-700 hover:bg-slate-300"
+                  >
+                    إعادة ضبط
+                  </button>
+                </div>
+                <input
+                  type="range"
+                  min={0.75}
+                  max={1.5}
+                  step={0.05}
+                  value={moveIconScale}
+                  onChange={(e) => onMoveIconScaleChange(Number(e.target.value))}
+                  aria-label="حجم أيقونة المشي"
+                  className="w-full cursor-pointer accent-amber-500"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] font-extrabold text-slate-700">
+                  <span>✋ أيقونة الالتقاط: {Math.round(pickIconScale * 100)}%</span>
+                  <button
+                    type="button"
+                    onClick={() => onPickIconScaleChange(1)}
+                    className="cursor-pointer rounded-lg bg-slate-200 px-2 py-0.5 text-[10px] font-black text-slate-700 hover:bg-slate-300"
+                  >
+                    إعادة ضبط
+                  </button>
+                </div>
+                <input
+                  type="range"
+                  min={0.75}
+                  max={1.5}
+                  step={0.05}
+                  value={pickIconScale}
+                  onChange={(e) => onPickIconScaleChange(Number(e.target.value))}
+                  aria-label="حجم أيقونة الالتقاط"
+                  className="w-full cursor-pointer accent-emerald-600"
+                />
+              </div>
             </div>
 
             {/* Utility Controls Row: Sound, Fullscreen, Mobile Mode */}
@@ -551,8 +729,10 @@ export function GameHUD({
               touchAction: "none",
               bottom: "max(1.25rem, env(safe-area-inset-bottom))",
               left: "max(1.25rem, env(safe-area-inset-left))",
+              width: `${joystickSizePx}px`,
+              height: `${joystickSizePx}px`,
             }}
-            className="pointer-events-auto fixed z-30 flex h-32 w-32 touch-none select-none items-center justify-center rounded-full border-3 border-white/60 bg-slate-950/45 shadow-xl backdrop-blur-xs"
+            className="pointer-events-auto fixed z-30 flex touch-none select-none items-center justify-center rounded-full border-3 border-white/60 bg-slate-950/45 shadow-xl backdrop-blur-xs"
             onPointerDown={(e) => {
               if (joystickPointerIdRef.current !== null) return;
               if (e.pointerId === lookPointerIdRef.current) return;
@@ -614,8 +794,10 @@ export function GameHUD({
 
             {/* Draggable Joystick Knob */}
             <div
-              className="pointer-events-none h-13 w-13 rounded-full border-3 border-yellow-200 bg-yellow-400/95 shadow-lg"
+              className="pointer-events-none rounded-full border-3 border-yellow-200 bg-yellow-400/95 shadow-lg"
               style={{
+                width: `${knobSizePx}px`,
+                height: `${knobSizePx}px`,
                 transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
               }}
             />
@@ -633,7 +815,11 @@ export function GameHUD({
             {heldItem.type !== "none" && (
               <button
                 type="button"
-                style={{ touchAction: "none" }}
+                style={{
+                  touchAction: "none",
+                  width: `${dropBtnSizePx}px`,
+                  height: `${dropBtnSizePx}px`,
+                }}
                 onPointerDown={(e) => {
                   e.stopPropagation();
                   e.preventDefault();
@@ -651,17 +837,28 @@ export function GameHUD({
                 onPointerCancel={(e) => {
                   activePointersRef.current.delete(e.pointerId);
                 }}
-                className="flex h-16 w-16 touch-none flex-col items-center justify-center rounded-full border-3 border-amber-200 bg-orange-500/95 text-center text-xs font-black text-white shadow-xl active:scale-95"
+                className="flex touch-none flex-col items-center justify-center rounded-full border-3 border-amber-200 bg-orange-500/95 text-center font-black text-white shadow-xl active:scale-95"
                 aria-label="ترك العنصر"
               >
-                <span className="text-base leading-none">⬇️</span>
-                <span>ترك</span>
+                <span
+                  className="leading-none"
+                  style={{ fontSize: `${Math.round(16 * pickIconScale)}px` }}
+                >
+                  ⬇️
+                </span>
+                <span style={{ fontSize: `${Math.round(11 * pickIconScale)}px` }}>
+                  ترك
+                </span>
               </button>
             )}
 
             <button
               type="button"
-              style={{ touchAction: "none" }}
+              style={{
+                touchAction: "none",
+                width: `${pickBtnSizePx}px`,
+                height: `${pickBtnSizePx}px`,
+              }}
               onPointerDown={(e) => {
                 e.stopPropagation();
                 e.preventDefault();
@@ -679,15 +876,25 @@ export function GameHUD({
               onPointerCancel={(e) => {
                 activePointersRef.current.delete(e.pointerId);
               }}
-              className={`flex h-20 w-20 touch-none flex-col items-center justify-center rounded-full border-4 text-center text-xs font-black text-white shadow-xl transition active:scale-95 ${
+              className={`flex touch-none flex-col items-center justify-center rounded-full border-4 text-center font-black text-white shadow-xl transition active:scale-95 ${
                 interactTarget?.canInteract
                   ? "border-yellow-200 bg-emerald-500/95 ring-4 ring-yellow-300/40"
                   : "border-white/70 bg-emerald-600/85"
               }`}
               aria-label={touchInteract.text}
             >
-              <span className="text-xl leading-none">{touchInteract.icon}</span>
-              <span className="mt-0.5">{touchInteract.text}</span>
+              <span
+                className="leading-none"
+                style={{ fontSize: `${Math.round(20 * pickIconScale)}px` }}
+              >
+                {touchInteract.icon}
+              </span>
+              <span
+                className="mt-0.5"
+                style={{ fontSize: `${Math.round(12 * pickIconScale)}px` }}
+              >
+                {touchInteract.text}
+              </span>
             </button>
           </div>
         </div>
