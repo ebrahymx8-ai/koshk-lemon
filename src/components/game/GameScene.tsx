@@ -25,6 +25,8 @@ import type {
 
 interface GameSceneProps {
   lemonPileCount: number;
+  pickBurstNonce: number;
+  pickBurstCount: number;
   prep: PrepStationState;
   maxPitcherMl: number;
   kioskLevel: number;
@@ -56,6 +58,8 @@ interface GameSceneProps {
 
 export function GameScene({
   lemonPileCount,
+  pickBurstNonce,
+  pickBurstCount,
   prep,
   maxPitcherMl,
   kioskLevel,
@@ -113,9 +117,11 @@ export function GameScene({
         {/* 3D Cartoon World */}
         <CartoonEnvironment />
 
-        {/* Kiosk (Level 1..5), Giant Lemon Mountain, Prep Stations, Shop Corner & Staff */}
+        {/* Kiosk (Level 1..5), Giant 100K Lemon Mountain, Prep Stations, Shop Corner & Staff */}
         <LemonadeKiosk
           lemonPileCount={lemonPileCount}
+          pickBurstNonce={pickBurstNonce}
+          pickBurstCount={pickBurstCount}
           prep={prep}
           maxPitcherMl={maxPitcherMl}
           kioskLevel={kioskLevel}

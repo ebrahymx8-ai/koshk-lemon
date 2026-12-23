@@ -14,7 +14,7 @@ export const WORLD_BOUNDS = {
 export const PLAYER_SPAWN: Vec3 = { x: 0, y: 1.68, z: -0.65 };
 
 export const STATION_POSITIONS = {
-  lemonPile: { x: 0, y: 1.35, z: -22.5 } as Vec3,
+  lemonPile: { x: 0, y: 1.6, z: -22.5 } as Vec3,
   cuttingBoard: { x: -1.25, y: 1.06, z: 1.15 } as Vec3,
   juicer: { x: 0, y: 1.12, z: 1.15 } as Vec3,
   cupsStation: { x: 1.25, y: 1.08, z: 1.15 } as Vec3,
@@ -38,8 +38,8 @@ export interface ObstacleBox {
 export const WORLD_OBSTACLES: ObstacleBox[] = [
   // Main kiosk counter
   { minX: -2.45, maxX: 2.45, minZ: 0.58, maxZ: 1.78 },
-  // Giant pyramidal lemon mountain ~23.6 units behind the kiosk
-  { minX: -2.2, maxX: 2.2, minZ: -24.7, maxZ: -20.3 },
+  // Giant 100,000-lemon pyramidal mountain ~23.6 units behind the kiosk
+  { minX: -2.45, maxX: 2.45, minZ: -24.95, maxZ: -20.05 },
   // Shop corner stall
   { minX: 3.15, maxX: 5.55, minZ: 0.05, maxZ: 1.75 },
 ];

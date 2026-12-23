@@ -24,7 +24,8 @@ import type {
 } from "@/types/game";
 
 const LOCAL_STORAGE_PREFIX = "koshk-lemon-room:";
-const LOCAL_SAVE_KEY = "koshk-lemon-local-save-v2";
+const LOCAL_SAVE_KEY = "koshk-lemon-local-save-v3";
+const LEGACY_LOCAL_SAVE_KEY = "koshk-lemon-local-save-v2";
 const BROADCAST_CHANNEL_NAME = "koshk-lemon-rooms-v1";
 const VOICE_SIGNAL_CHANNEL_NAME = "koshk-lemon-voice-signals-v1";
 const PLAYER_COLORS = ["#ef4444", "#3b82f6", "#10b981"];
@@ -50,22 +51,44 @@ export function normalizeBranches(input?: Partial<BranchesMap>): BranchesMap {
 export function readLocalSave(): LocalSaveSnapshot | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(LOCAL_SAVE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<LocalSaveSnapshot>;
+    const rawV3 = window.localStorage.getItem(LOCAL_SAVE_KEY);
+    if (rawV3) {
+      const parsed = JSON.parse(rawV3) as Partial<LocalSaveSnapshot>;
+      return {
+        balance: typeof parsed.balance === "number" ? Math.max(0, parsed.balance) : 0,
+        cupsServed: typeof parsed.cupsServed === "number" ? Math.max(0, parsed.cupsServed) : 0,
+        lemonPileCount:
+          typeof parsed.lemonPileCount === "number"
+            ? Math.max(0, Math.min(INITIAL_LEMON_PILE, parsed.lemonPileCount))
+            : INITIAL_LEMON_PILE,
+        ownedUpgrades: Array.isArray(parsed.ownedUpgrades) ? parsed.ownedUpgrades : [],
+        kioskLevel:
+          typeof parsed.kioskLevel === "number"
+            ? Math.max(1, Math.min(5, parsed.kioskLevel))
+            : 1,
+        branches: normalizeBranches(parsed.branches),
+        roundStartedAt:
+          typeof parsed.roundStartedAt === "number" ? parsed.roundStartedAt : undefined,
+        lastRoundSummary: parsed.lastRoundSummary ?? null,
+      };
+    }
+
+    // Migrate v2 progress seamlessly while upgrading the mountain to 100,000 lemons
+    const rawLegacy = window.localStorage.getItem(LEGACY_LOCAL_SAVE_KEY);
+    if (!rawLegacy) return null;
+    const legacy = JSON.parse(rawLegacy) as Partial<LocalSaveSnapshot>;
     return {
-      balance: typeof parsed.balance === "number" ? Math.max(0, parsed.balance) : 0,
-      cupsServed: typeof parsed.cupsServed === "number" ? Math.max(0, parsed.cupsServed) : 0,
-      lemonPileCount:
-        typeof parsed.lemonPileCount === "number"
-          ? Math.max(0, Math.min(INITIAL_LEMON_PILE, parsed.lemonPileCount))
-          : INITIAL_LEMON_PILE,
-      ownedUpgrades: Array.isArray(parsed.ownedUpgrades) ? parsed.ownedUpgrades : [],
+      balance: typeof legacy.balance === "number" ? Math.max(0, legacy.balance) : 0,
+      cupsServed: typeof legacy.cupsServed === "number" ? Math.max(0, legacy.cupsServed) : 0,
+      lemonPileCount: INITIAL_LEMON_PILE,
+      ownedUpgrades: Array.isArray(legacy.ownedUpgrades) ? legacy.ownedUpgrades : [],
       kioskLevel:
-        typeof parsed.kioskLevel === "number"
-          ? Math.max(1, Math.min(5, parsed.kioskLevel))
+        typeof legacy.kioskLevel === "number"
+          ? Math.max(1, Math.min(5, legacy.kioskLevel))
           : 1,
-      branches: normalizeBranches(parsed.branches),
+      branches: normalizeBranches(legacy.branches),
+      roundStartedAt: Date.now(),
+      lastRoundSummary: null,
     };
   } catch {
     return null;
@@ -85,6 +108,7 @@ export function clearLocalSave(): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.removeItem(LOCAL_SAVE_KEY);
+    window.localStorage.removeItem(LEGACY_LOCAL_SAVE_KEY);
   } catch {
     // Ignore
   }

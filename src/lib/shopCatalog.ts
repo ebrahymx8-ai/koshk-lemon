@@ -8,13 +8,26 @@ import type {
   ShopItemId,
 } from "@/types/game";
 
-export const INITIAL_LEMON_PILE = 100;
+export const INITIAL_LEMON_PILE = 100000;
 export const CUP_JUICE_COST_ML = 100;
 export const BASE_PITCHER_JUICE_ML = 500;
 export const BASE_CUP_PRICE_SAR = 10;
 export const MAX_ROOM_PLAYERS = 3;
 export const MAX_KIOSK_LEVEL = 5;
 export const MAX_BRANCH_LEVEL = 5;
+
+export function formatLemonCount(count: number): string {
+  return Math.max(0, Math.floor(count)).toLocaleString("en-US");
+}
+
+export function formatCompactLemonCount(count: number): string {
+  const n = Math.max(0, Math.floor(count));
+  if (n >= 1000) {
+    const k = n / 1000;
+    return `${Number.isInteger(k) ? k.toFixed(0) : k.toFixed(1)}K`;
+  }
+  return String(n);
+}
 
 export const SHOP_CATEGORY_LABELS: Record<
   ShopCategory,

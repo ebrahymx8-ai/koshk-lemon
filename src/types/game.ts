@@ -173,6 +173,15 @@ export interface RoomState {
   updatedAt: number;
 }
 
+export interface RoundSummary {
+  finalBalance: number;
+  cupsServed: number;
+  openBranchesCount: number;
+  kioskLevel: number;
+  durationSec: number;
+  completedAt: number;
+}
+
 export interface LocalSaveSnapshot {
   balance: number;
   cupsServed: number;
@@ -180,6 +189,8 @@ export interface LocalSaveSnapshot {
   ownedUpgrades: ShopItemId[];
   kioskLevel: number;
   branches: BranchesMap;
+  roundStartedAt?: number;
+  lastRoundSummary?: RoundSummary | null;
 }
 
 export interface FloatingToast {

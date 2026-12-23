@@ -47,6 +47,7 @@ import type { RawAimHit } from "@/components/game/world/FirstPersonController";
 import { GameHUD } from "@/components/ui/GameHUD";
 import { ShopModal } from "@/components/ui/ShopModal";
 import { RoomModal } from "@/components/ui/RoomModal";
+import { RoundEndModal } from "@/components/ui/RoundEndModal";
 import { MobileLandscapeGuard } from "@/components/ui/MobileLandscapeGuard";
 import type {
   BranchId,
@@ -60,6 +61,7 @@ import type {
   NearbyVoicePeer,
   PrepStationState,
   RoomState,
+  RoundSummary,
   ShopItemId,
   VoiceStatus,
 } from "@/types/game";
@@ -160,6 +162,14 @@ export function KoshkLemonGame() {
   const customerSeqRef = useRef<number>(3);
   const [chopAnimNonce, setChopAnimNonce] = useState<number>(0);
   const [servedNonce, setServedNonce] = useState<number>(0);
+  const [pickBurstNonce, setPickBurstNonce] = useState<number>(0);
+  const [pickBurstCount, setPickBurstCount] = useState<number>(2);
+
+  // Round lifecycle & End Screen state (triggered when mountainLemons <= 0)
+  const roundStartedAtRef = useRef<number>(0);
+  const [roundEnded, setRoundEnded] = useState<boolean>(false);
+  const [endModalOpen, setEndModalOpen] = useState<boolean>(false);
+  const [roundSummary, setRoundSummary] = useState<RoundSummary | null>(null);
 
   // Aim & UI state
   const [aimHit, setAimHit] = useState<RawAimHit | null>(null);
@@ -222,13 +232,21 @@ export function KoshkLemonGame() {
         setOwnedUpgrades(saved.ownedUpgrades);
         setKioskLevel(saved.kioskLevel);
         setBranches(saved.branches);
+        roundStartedAtRef.current = saved.roundStartedAt ?? Date.now();
+        if (saved.lemonPileCount <= 0 && saved.lastRoundSummary) {
+          setRoundSummary(saved.lastRoundSummary);
+          setRoundEnded(true);
+          setEndModalOpen(true);
+        }
+      } else {
+        roundStartedAtRef.current = Date.now();
       }
       hydratedRef.current = true;
     }, 0);
     return () => window.clearTimeout(timer);
   }, [getPlayerId]);
 
-  // Persist progress locally whenever economy/upgrades/kiosk/branches change
+  // Persist progress locally whenever economy/upgrades/kiosk/branches/summary change
   useEffect(() => {
     if (!hydratedRef.current) return;
     writeLocalSave({
@@ -238,8 +256,18 @@ export function KoshkLemonGame() {
       ownedUpgrades,
       kioskLevel,
       branches,
+      roundStartedAt: roundStartedAtRef.current || Date.now(),
+      lastRoundSummary: roundSummary,
     });
-  }, [balance, cupsServed, lemonPileCount, ownedUpgrades, kioskLevel, branches]);
+  }, [
+    balance,
+    cupsServed,
+    lemonPileCount,
+    ownedUpgrades,
+    kioskLevel,
+    branches,
+    roundSummary,
+  ]);
 
   // Enable mobile touch controls automatically when a touch pointer is detected
   useEffect(() => {
@@ -458,8 +486,44 @@ export function KoshkLemonGame() {
     );
   }, []);
 
-  // Periodically ensure 2-3 customers are lined up at the kiosk
+  // Trigger Round End Screen once mountain hits 0 (after final falling/rolling burst finishes)
   useEffect(() => {
+    if (!hydratedRef.current || lemonPileCount > 0 || roundEnded) return;
+    const delayTimer = window.setTimeout(() => {
+      const elapsedSec = Math.max(
+        1,
+        Math.round((Date.now() - (roundStartedAtRef.current || Date.now())) / 1000)
+      );
+      const summary: RoundSummary = {
+        finalBalance: balance,
+        cupsServed,
+        openBranchesCount,
+        kioskLevel,
+        durationSec: elapsedSec,
+        completedAt: Date.now(),
+      };
+      setRoundSummary(summary);
+      setRoundEnded(true);
+      setEndModalOpen(true);
+      setShopOpen(false);
+      setRoomModalOpen(false);
+      playGameSound("buy", muted);
+    }, 1500);
+
+    return () => window.clearTimeout(delayTimer);
+  }, [
+    lemonPileCount,
+    roundEnded,
+    balance,
+    cupsServed,
+    openBranchesCount,
+    kioskLevel,
+    muted,
+  ]);
+
+  // Periodically ensure 2-3 customers are lined up at the kiosk (paused once round ends)
+  useEffect(() => {
+    if (roundEnded) return;
     const interval = window.setInterval(() => {
       setCustomers((prev) => {
         if (prev.length >= 3) return prev;
@@ -486,11 +550,11 @@ export function KoshkLemonGame() {
       });
     }, customerSpawnMs);
     return () => window.clearInterval(interval);
-  }, [customerSpawnMs, patienceBonusSec]);
+  }, [customerSpawnMs, patienceBonusSec, roundEnded]);
 
-  // Customer patience countdown: pure state transition once arrived
+  // Customer patience countdown: pure state transition once arrived (frozen on round end)
   useEffect(() => {
-    if (shopOpen || roomModalOpen || portraitBlocked) return;
+    if (shopOpen || roomModalOpen || portraitBlocked || roundEnded) return;
     const tickMs = 200;
     const timer = window.setInterval(() => {
       setCustomers((prev) => {
@@ -510,11 +574,12 @@ export function KoshkLemonGame() {
     }, tickMs);
 
     return () => window.clearInterval(timer);
-  }, [shopOpen, roomModalOpen, portraitBlocked]);
+  }, [shopOpen, roomModalOpen, portraitBlocked, roundEnded]);
 
   // Handle angry customer side effects (annoyed sound, toast, and despawn after storm-off)
   const handledAngryIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
+    if (roundEnded) return;
     for (const c of customers) {
       if (c.status === "leaving_angry" && !handledAngryIdsRef.current.has(c.id)) {
         handledAngryIdsRef.current.add(c.id);
@@ -526,10 +591,11 @@ export function KoshkLemonGame() {
         }, 2200);
       }
     }
-  }, [customers, muted, pushToast]);
+  }, [customers, muted, pushToast, roundEnded]);
 
-  // Staff automation (gatherer, prep worker, cashier, manager)
+  // Staff automation (gatherer harvests from mountain, prep worker, cashier, manager)
   useEffect(() => {
+    if (roundEnded || lemonPileCount <= 0) return;
     const hasGatherer = ownedUpgrades.includes("worker_gatherer");
     const hasPrep = ownedUpgrades.includes("worker_prep");
     const hasCashier = ownedUpgrades.includes("worker_cashier");
@@ -538,7 +604,14 @@ export function KoshkLemonGame() {
 
     const timer = window.setInterval(() => {
       if (hasGatherer) {
-        setLemonPileCount((prev) => Math.min(INITIAL_LEMON_PILE, prev + 3));
+        const harvest = hasManager ? 3 : 2;
+        setLemonPileCount((prev) => {
+          const next = Math.max(0, prev - harvest);
+          syncIfInRoom({ lemonPileCount: next });
+          return next;
+        });
+        setPickBurstCount(harvest);
+        setPickBurstNonce((n) => n + 1);
       }
       if (hasPrep || hasGatherer) {
         const mlBoost = (hasPrep ? 120 : 60) * (hasManager ? 1.5 : 1);
@@ -564,10 +637,20 @@ export function KoshkLemonGame() {
     }, 6500);
 
     return () => window.clearInterval(timer);
-  }, [ownedUpgrades, maxPitcherMl, cupSellPrice, muted, pushToast, syncIfInRoom]);
+  }, [
+    ownedUpgrades,
+    maxPitcherMl,
+    cupSellPrice,
+    muted,
+    pushToast,
+    syncIfInRoom,
+    roundEnded,
+    lemonPileCount,
+  ]);
 
-  // Unlocked branches periodic passive income
+  // Unlocked branches periodic passive income (paused once round ends)
   useEffect(() => {
+    if (roundEnded) return;
     const hasManager = ownedUpgrades.includes("worker_manager");
     const totalPerTick = BRANCH_DEFINITIONS.reduce(
       (sum, def) => sum + getBranchIncomePerTick(def.id, branches[def.id]),
@@ -586,7 +669,7 @@ export function KoshkLemonGame() {
     }, 6000);
 
     return () => window.clearInterval(timer);
-  }, [branches, ownedUpgrades, pushToast, syncIfInRoom]);
+  }, [branches, ownedUpgrades, pushToast, syncIfInRoom, roundEnded]);
 
   // Global keyboard shortcuts (B = Shop, M = Room, V = Mic Mute/Unmute)
   useEffect(() => {
@@ -610,7 +693,7 @@ export function KoshkLemonGame() {
 
   // Drop currently held item in front of the player (Q / G or mobile Drop button)
   const handleTriggerDrop = useCallback(() => {
-    if (shopOpen || roomModalOpen) return;
+    if (shopOpen || roomModalOpen || endModalOpen || roundEnded) return;
     if (heldItem.type === "none" || heldItem.count <= 0) return;
 
     const droppedType = heldItem.type;
@@ -630,11 +713,11 @@ export function KoshkLemonGame() {
     setHeldItem({ type: "none", count: 0 });
     playGameSound("drop", muted);
     pushToast(`⬇️ تم ترك ${getDroppedItemLabel(newItem)} على الأرض`, "info");
-  }, [shopOpen, roomModalOpen, heldItem, muted, pushToast]);
+  }, [shopOpen, roomModalOpen, endModalOpen, roundEnded, heldItem, muted, pushToast]);
 
   // Compute contextual prompt for the crosshair target
   const interactTarget: InteractTarget | null = useMemo(() => {
-    if (!aimHit) return null;
+    if (!aimHit || roundEnded) return null;
 
     switch (aimHit.station) {
       case "dropped_item": {
@@ -661,9 +744,9 @@ export function KoshkLemonGame() {
         if (lemonPileCount <= 0) {
           return {
             station: "lemon_pile",
-            label: "إعادة تعبئة جبل الليمون (100 حبة)",
-            sublabel: "الجبل فارغ — اضغط لإعادة التعبئة مجاناً",
-            canInteract: true,
+            label: "انتهى جبل الليمون بالكامل!",
+            sublabel: "جاري عرض ملخص ختام الجولة...",
+            canInteract: false,
           };
         }
         if (heldItem.type !== "none" && heldItem.type !== "whole_lemon") {
@@ -814,6 +897,7 @@ export function KoshkLemonGame() {
     }
   }, [
     aimHit,
+    roundEnded,
     droppedItems,
     lemonPileCount,
     heldItem,
@@ -829,7 +913,9 @@ export function KoshkLemonGame() {
 
   // Core Loop Interaction Handler (triggered by E, Left-Click while locked, or Mobile Interact button)
   const handleTriggerInteract = useCallback(() => {
-    if (shopOpen || roomModalOpen || !interactTarget) return;
+    if (shopOpen || roomModalOpen || endModalOpen || roundEnded || !interactTarget) {
+      return;
+    }
 
     if (!interactTarget.canInteract) {
       playGameSound("error", muted);
@@ -866,23 +952,24 @@ export function KoshkLemonGame() {
       }
 
       case "lemon_pile": {
-        if (lemonPileCount <= 0) {
-          setLemonPileCount(INITIAL_LEMON_PILE);
-          syncIfInRoom({ lemonPileCount: INITIAL_LEMON_PILE });
-          playGameSound("pick", muted);
-          pushToast("🍋 تم تجديد جبل الليمون (100 حبة)!", "lemon");
-          return;
-        }
+        if (lemonPileCount <= 0) return;
         const already = heldItem.type === "whole_lemon" ? heldItem.count : 0;
         const canTake = Math.min(carryLimit - already, lemonPileCount);
         if (canTake <= 0) return;
 
-        const nextPile = lemonPileCount - canTake;
+        const nextPile = Math.max(0, lemonPileCount - canTake);
         setLemonPileCount(nextPile);
+        setPickBurstCount(canTake);
+        setPickBurstNonce((n) => n + 1);
         setHeldItem({ type: "whole_lemon", count: already + canTake });
         syncIfInRoom({ lemonPileCount: nextPile });
         playGameSound("pick", muted);
-        pushToast(`🍋 التقطت ${canTake} ليمونة`, "lemon");
+        pushToast(
+          nextPile <= 0
+            ? "🏆 التقطت آخر ليمونات الجبل!"
+            : `🍋 التقطت ${canTake} ليمونة`,
+          nextPile <= 0 ? "gold" : "lemon"
+        );
         break;
       }
 
@@ -980,6 +1067,8 @@ export function KoshkLemonGame() {
   }, [
     shopOpen,
     roomModalOpen,
+    endModalOpen,
+    roundEnded,
     interactTarget,
     muted,
     pushToast,
@@ -1135,6 +1224,11 @@ export function KoshkLemonGame() {
     setBranches(freshBranches);
     setHeldItem({ type: "none", count: 0 });
     setDroppedItems([]);
+    setRoundEnded(false);
+    setEndModalOpen(false);
+    setRoundSummary(null);
+    roundStartedAtRef.current = Date.now();
+    setCustomers(INITIAL_CUSTOMERS);
     setPrep({
       boardWholeLemons: 0,
       boardChopProgress: 0,
@@ -1233,12 +1327,28 @@ export function KoshkLemonGame() {
     });
   }, []);
 
-  const uiModalOpen = shopOpen || roomModalOpen || portraitBlocked;
+  // Start a brand-new 100,000-lemon round from the End Screen
+  const handleStartNewRound = useCallback(() => {
+    setLemonPileCount(INITIAL_LEMON_PILE);
+    setRoundEnded(false);
+    setEndModalOpen(false);
+    setRoundSummary(null);
+    roundStartedAtRef.current = Date.now();
+    setHeldItem({ type: "none", count: 0 });
+    setDroppedItems([]);
+    setCustomers(INITIAL_CUSTOMERS);
+    syncIfInRoom({ lemonPileCount: INITIAL_LEMON_PILE });
+    pushToast("🍋 بدأت جولة جديدة بـ 100,000 ليمونة!", "gold");
+  }, [pushToast, syncIfInRoom]);
+
+  const uiModalOpen = shopOpen || roomModalOpen || endModalOpen || portraitBlocked;
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-sky-400">
       <GameScene
         lemonPileCount={lemonPileCount}
+        pickBurstNonce={pickBurstNonce}
+        pickBurstCount={pickBurstCount}
         prep={prep}
         maxPitcherMl={maxPitcherMl}
         kioskLevel={kioskLevel}
@@ -1282,6 +1392,7 @@ export function KoshkLemonGame() {
         voiceStatus={voiceStatus}
         nearbyVoicePeers={nearbyVoicePeers}
         showMobileControls={showMobileControls}
+        roundEnded={roundEnded}
         toasts={toasts}
         mobileInputRef={mobileInputRef}
         onOpenShop={() => {
@@ -1292,6 +1403,7 @@ export function KoshkLemonGame() {
           setShopOpen(false);
           setRoomModalOpen(true);
         }}
+        onOpenRoundEnd={() => setEndModalOpen(true)}
         onToggleMute={() => setMuted((m) => !m)}
         onToggleMicMute={handleToggleMicMute}
         onToggleMobileControls={() => setShowMobileControls((v) => !v)}
@@ -1335,6 +1447,13 @@ export function KoshkLemonGame() {
         onJoinRoom={handleJoinRoom}
         onLeaveRoom={handleLeaveRoom}
         onClose={() => setRoomModalOpen(false)}
+      />
+
+      <RoundEndModal
+        open={endModalOpen}
+        summary={roundSummary}
+        onStartNewRound={handleStartNewRound}
+        onClosePreview={() => setEndModalOpen(false)}
       />
 
       <MobileLandscapeGuard onBlockedChange={setPortraitBlocked} />

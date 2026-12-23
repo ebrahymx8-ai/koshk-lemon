@@ -12,6 +12,8 @@ import type { PrepStationState, ShopItemId, StationId } from "@/types/game";
 
 interface LemonadeKioskProps {
   lemonPileCount: number;
+  pickBurstNonce: number;
+  pickBurstCount: number;
   prep: PrepStationState;
   maxPitcherMl: number;
   kioskLevel: number;
@@ -26,51 +28,50 @@ interface LemonSlot {
   scale: number;
 }
 
-// Deterministic towering pyramidal lemon mountain directly behind the kiosk
-// Ordered strictly from bottom layer to peak so removing lemons lowers the mountain smoothly
+// Deterministic towering 100K-lemon pyramidal shell (~2,200 instanced lemons with LOD)
+// Ordered strictly bottom-to-top so decreasing lemonPileCount lowers the mountain smoothly
 function buildLemonMountainSlots(): LemonSlot[] {
   const slots: LemonSlot[] = [];
-  const layers = [
-    { y: 0.34, radius: 1.85, rings: [1.85, 1.32, 0.78] },
-    { y: 0.64, radius: 1.62, rings: [1.62, 1.1, 0.55] },
-    { y: 0.94, radius: 1.38, rings: [1.38, 0.86] },
-    { y: 1.24, radius: 1.15, rings: [1.15, 0.64] },
-    { y: 1.54, radius: 0.92, rings: [0.92, 0.44] },
-    { y: 1.84, radius: 0.7, rings: [0.7, 0.28] },
-    { y: 2.12, radius: 0.48, rings: [0.48] },
-    { y: 2.38, radius: 0.28, rings: [0.28] },
-    { y: 2.62, radius: 0, rings: [0] },
-  ];
+  const totalLayers = 22;
+  const baseY = 0.3;
+  const peakY = 4.35;
+  const baseRadius = 2.28;
 
   let idx = 0;
-  for (let layerIdx = 0; layerIdx < layers.length; layerIdx++) {
-    const layer = layers[layerIdx];
-    for (const r of layer.rings) {
-      if (r === 0) {
-        slots.push({
-          pos: [0, layer.y, 0],
-          rot: [0.25, 0.6, 0.15],
-          scale: 1.12,
-        });
-        idx++;
-        continue;
-      }
+  for (let l = 0; l < totalLayers; l++) {
+    const t = l / (totalLayers - 1); // 0 at base, 1 at peak
+    const y = baseY + t * (peakY - baseY);
+    const outerRadius = baseRadius * (1 - t * 0.94);
 
-      const ringCount = Math.max(5, Math.round((2 * Math.PI * r) / 0.4));
-      const angleOffset = layerIdx * 0.45 + r * 0.7;
+    if (l === totalLayers - 1) {
+      slots.push({
+        pos: [0, peakY + 0.08, 0],
+        rot: [0.25, 0.6, 0.15],
+        scale: 1.15,
+      });
+      idx++;
+      continue;
+    }
+
+    // Outer lush shell ring + one inner backing ring on lower layers for rock-solid fullness
+    const rings = outerRadius > 1.15 ? [outerRadius, outerRadius - 0.34] : [outerRadius];
+    for (const r of rings) {
+      const circumference = 2 * Math.PI * r;
+      const ringCount = Math.max(5, Math.round(circumference / 0.25));
+      const angleOffset = l * 0.52 + r * 0.85;
       for (let i = 0; i < ringCount; i++) {
         const angle = angleOffset + (i / ringCount) * Math.PI * 2;
-        const radialJitter = Math.sin(idx * 12.9898) * 0.06;
-        const yJitter = Math.cos(idx * 78.233) * 0.04;
-        const rr = Math.max(0.1, r + radialJitter);
+        const radialJitter = Math.sin(idx * 12.9898) * 0.045;
+        const yJitter = Math.cos(idx * 78.233) * 0.035;
+        const rr = Math.max(0.08, r + radialJitter);
         slots.push({
-          pos: [Math.cos(angle) * rr, layer.y + yJitter, Math.sin(angle) * rr],
+          pos: [Math.cos(angle) * rr, y + yJitter, Math.sin(angle) * rr],
           rot: [
             ((idx * 37) % 100) * 0.031,
             ((idx * 53) % 100) * 0.062,
             ((idx * 19) % 100) * 0.025,
           ],
-          scale: 0.94 + ((idx * 29) % 20) * 0.01,
+          scale: 0.9 + ((idx * 29) % 22) * 0.01,
         });
         idx++;
       }
@@ -81,44 +82,210 @@ function buildLemonMountainSlots(): LemonSlot[] {
 
 const LEMON_MOUNTAIN_SLOTS = buildLemonMountainSlots();
 const LEMON_MOUNTAIN_INSTANCES = LEMON_MOUNTAIN_SLOTS.length;
+const FALLING_POOL_SIZE = 48;
+
+interface FallingLemonParticle {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  age: number;
+  maxAge: number;
+}
+
+function createFallingPool(): FallingLemonParticle[] {
+  return Array.from({ length: FALLING_POOL_SIZE }, () => ({
+    active: false,
+    x: 0,
+    y: -10,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    rx: 0,
+    ry: 0,
+    rz: 0,
+    age: 0,
+    maxAge: 1.8,
+  }));
+}
 
 function LemonPile({
   count,
+  pickBurstNonce,
+  pickBurstCount,
   highlighted,
 }: {
   count: number;
+  pickBurstNonce: number;
+  pickBurstCount: number;
   highlighted: boolean;
 }) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
+  const poolMeshRef = useRef<THREE.InstancedMesh>(null);
   const dummy = useMemo(() => new THREE.Object3D(), []);
+  const lodTierRef = useRef<0 | 1 | 2>(0);
+  const lastAppliedKeyRef = useRef<string>("");
+  const poolRef = useRef<FallingLemonParticle[]>(createFallingPool());
+  const poolCursorRef = useRef<number>(0);
+  const lastBurstRef = useRef<number>(pickBurstNonce);
   const fillRatio = Math.max(0, Math.min(1, count / INITIAL_LEMON_PILE));
 
+  // Spawn falling/rolling lemons from the current mountain slope into the 48-lemon physics pool
   useEffect(() => {
-    const mesh = meshRef.current;
-    if (!mesh) return;
-    const visible =
+    if (pickBurstNonce === lastBurstRef.current) return;
+    lastBurstRef.current = pickBurstNonce;
+
+    const pool = poolRef.current;
+    const spawnAmount = Math.min(12, Math.max(5, Math.ceil(pickBurstCount * 1.5)));
+    const topHeight = Math.max(0.55, 0.35 + fillRatio * 3.85);
+    const slopeRadius = Math.max(0.35, 0.45 + (1 - fillRatio * 0.45) * 1.35);
+
+    for (let i = 0; i < spawnAmount; i++) {
+      const idx = poolCursorRef.current % FALLING_POOL_SIZE;
+      poolCursorRef.current++;
+      const p = pool[idx];
+      if (!p) continue;
+
+      // Prefer front/side angles facing the player along +Z so falling lemons are clearly visible
+      const spreadAngle =
+        Math.PI * 0.5 + (Math.random() - 0.5) * Math.PI * 1.45;
+      const startR = slopeRadius * (0.55 + Math.random() * 0.55);
+      const outSpeed = 1.45 + Math.random() * 2.15;
+
+      p.active = true;
+      p.x = Math.cos(spreadAngle) * startR;
+      p.y = topHeight * (0.55 + Math.random() * 0.45);
+      p.z = Math.sin(spreadAngle) * startR;
+      p.vx = Math.cos(spreadAngle) * outSpeed;
+      p.vy = 1.2 + Math.random() * 2.1;
+      p.vz = Math.sin(spreadAngle) * outSpeed;
+      p.rx = Math.random() * Math.PI;
+      p.ry = Math.random() * Math.PI;
+      p.rz = Math.random() * Math.PI;
+      p.age = 0;
+      p.maxAge = 1.45 + Math.random() * 0.75;
+    }
+  }, [pickBurstNonce, pickBurstCount, fillRatio]);
+
+  // Distance-based LOD + pooled falling/rolling physics tick
+  useFrame((state, delta) => {
+    const dt = Math.min(delta, 0.05);
+
+    // 1. Update distance-based LOD for the 2,200-lemon shell (0: near <15m, 1: mid <26m, 2: far)
+    const camPos = state.camera.position;
+    const dist = Math.hypot(
+      camPos.x - STATION_POSITIONS.lemonPile.x,
+      camPos.y - STATION_POSITIONS.lemonPile.y,
+      camPos.z - STATION_POSITIONS.lemonPile.z
+    );
+    const nextLod: 0 | 1 | 2 = dist < 15 ? 0 : dist < 26 ? 1 : 2;
+    lodTierRef.current = nextLod;
+
+    const visibleFull =
       count <= 0
         ? 0
         : Math.max(1, Math.round(fillRatio * LEMON_MOUNTAIN_INSTANCES));
+    const applyKey = `${visibleFull}:${nextLod}`;
 
-    for (let i = 0; i < LEMON_MOUNTAIN_INSTANCES; i++) {
-      const slot = LEMON_MOUNTAIN_SLOTS[i];
-      if (i < visible && slot) {
+    if (meshRef.current && applyKey !== lastAppliedKeyRef.current) {
+      lastAppliedKeyRef.current = applyKey;
+      const mesh = meshRef.current;
+      const stride = nextLod === 0 ? 1 : nextLod === 1 ? 2 : 4;
+      const lodScaleBoost = nextLod === 0 ? 1 : nextLod === 1 ? 1.22 : 1.45;
+      let written = 0;
+
+      for (let i = 0; i < visibleFull; i += stride) {
+        const slot = LEMON_MOUNTAIN_SLOTS[i];
+        if (!slot) continue;
         dummy.position.set(slot.pos[0], slot.pos[1], slot.pos[2]);
         dummy.rotation.set(slot.rot[0], slot.rot[1], slot.rot[2]);
-        dummy.scale.set(1.32 * slot.scale, 0.96 * slot.scale, 0.96 * slot.scale);
-      } else {
-        dummy.position.set(0, -10, 0);
-        dummy.scale.set(0.001, 0.001, 0.001);
+        dummy.scale.set(
+          1.28 * slot.scale * lodScaleBoost,
+          0.92 * slot.scale * lodScaleBoost,
+          0.92 * slot.scale * lodScaleBoost
+        );
+        dummy.updateMatrix();
+        mesh.setMatrixAt(written, dummy.matrix);
+        written++;
       }
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
+      mesh.count = written;
+      mesh.instanceMatrix.needsUpdate = true;
     }
-    mesh.instanceMatrix.needsUpdate = true;
-  }, [count, fillRatio, dummy]);
 
-  const coreHeight = Math.max(0.05, 2.32 * fillRatio);
-  const coreRadius = Math.max(0.1, 1.72 * Math.sqrt(fillRatio));
+    // 2. Step pooled falling & rolling lemons with gravity, bounce, and recycling
+    const poolMesh = poolMeshRef.current;
+    if (poolMesh) {
+      const pool = poolRef.current;
+      let activeWritten = 0;
+
+      for (let i = 0; i < FALLING_POOL_SIZE; i++) {
+        const p = pool[i];
+        if (!p || !p.active) continue;
+
+        p.age += dt;
+        if (p.age >= p.maxAge) {
+          p.active = false;
+          continue;
+        }
+
+        // Gravity & movement
+        p.vy -= 12.5 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+
+        // Ground bounce & rolling friction
+        const groundY = 0.17;
+        if (p.y < groundY) {
+          p.y = groundY;
+          if (Math.abs(p.vy) > 0.65) {
+            p.vy = -p.vy * 0.42;
+            p.vx *= 0.86;
+            p.vz *= 0.86;
+          } else {
+            p.vy = 0;
+            const drag = Math.pow(0.22, dt);
+            p.vx *= drag;
+            p.vz *= drag;
+          }
+        }
+
+        // Rolling spin proportional to velocity
+        p.rx += p.vz * dt * 4.5;
+        p.rz -= p.vx * dt * 4.5;
+        p.ry += dt * 1.4;
+
+        // Smooth scale-out during final 25% of lifetime before recycling
+        const fadeStart = p.maxAge * 0.75;
+        const fadeFactor =
+          p.age > fadeStart
+            ? Math.max(0.01, 1 - (p.age - fadeStart) / (p.maxAge - fadeStart))
+            : 1;
+
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set(p.rx, p.ry, p.rz);
+        dummy.scale.set(1.25 * fadeFactor, 0.92 * fadeFactor, 0.92 * fadeFactor);
+        dummy.updateMatrix();
+        poolMesh.setMatrixAt(activeWritten, dummy.matrix);
+        activeWritten++;
+      }
+
+      poolMesh.count = activeWritten;
+      if (activeWritten > 0 || poolMesh.instanceMatrix.needsUpdate) {
+        poolMesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+  });
+
+  const coreHeight = Math.max(0.05, 4.0 * fillRatio);
+  const coreRadius = Math.max(0.1, 2.12 * Math.sqrt(fillRatio));
 
   return (
     <group
@@ -128,20 +295,20 @@ function LemonPile({
         STATION_POSITIONS.lemonPile.z,
       ]}
     >
-      {/* Octagonal sturdy wooden retaining base for the giant lemon mountain */}
+      {/* Sturdy wooden retaining base for the 100K lemon mountain */}
       <mesh position={[0, 0.14, 0]} castShadow receiveShadow>
-        <cylinderGeometry args={[2.18, 2.28, 0.28, 12]} />
+        <cylinderGeometry args={[2.46, 2.58, 0.28, 16]} />
         <meshStandardMaterial color="#b45309" roughness={0.8} />
       </mesh>
       <mesh position={[0, 0.3, 0]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-        <torusGeometry args={[2.12, 0.11, 8, 24]} />
+        <torusGeometry args={[2.4, 0.12, 8, 28]} />
         <meshStandardMaterial color="#d97706" roughness={0.75} />
       </mesh>
 
-      {/* Inner yellow pyramidal core that scales down with remaining count to keep mountain solid */}
-      {fillRatio > 0.02 && (
+      {/* Inner yellow pyramidal core that scales down smoothly with count */}
+      {fillRatio > 0.005 && (
         <mesh position={[0, 0.2 + coreHeight / 2, 0]} castShadow receiveShadow>
-          <coneGeometry args={[coreRadius, coreHeight, 12]} />
+          <coneGeometry args={[coreRadius, coreHeight, 16]} />
           <meshStandardMaterial
             color="#facc15"
             emissive={highlighted ? "#eab308" : "#000000"}
@@ -151,14 +318,15 @@ function LemonPile({
         </mesh>
       )}
 
-      {/* Giant pyramidal mountain of instanced bright yellow cartoon lemons */}
+      {/* High-performance InstancedMesh shell (2,200 lemons with distance LOD) */}
       <instancedMesh
         ref={meshRef}
         args={[undefined, undefined, LEMON_MOUNTAIN_INSTANCES]}
         castShadow
         receiveShadow
+        frustumCulled={false}
       >
-        <sphereGeometry args={[0.2, 12, 10]} />
+        <sphereGeometry args={[0.145, 8, 7]} />
         <meshStandardMaterial
           color="#ffe600"
           emissive={highlighted ? "#facc15" : "#000000"}
@@ -167,10 +335,27 @@ function LemonPile({
         />
       </instancedMesh>
 
+      {/* Pooled Falling & Rolling Lemons (48 instances, recycled cleanly) */}
+      <instancedMesh
+        ref={poolMeshRef}
+        args={[undefined, undefined, FALLING_POOL_SIZE]}
+        count={0}
+        castShadow
+        frustumCulled={false}
+      >
+        <sphereGeometry args={[0.145, 10, 8]} />
+        <meshStandardMaterial
+          color="#fff024"
+          emissive="#facc15"
+          emissiveIntensity={0.22}
+          roughness={0.28}
+        />
+      </instancedMesh>
+
       {/* Highlight ring around the lemon mountain base when aimed at */}
-      {highlighted && (
+      {highlighted && count > 0 && (
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.03, 0]}>
-          <ringGeometry args={[2.32, 2.58, 36]} />
+          <ringGeometry args={[2.62, 2.9, 36]} />
           <meshBasicMaterial color="#fde047" />
         </mesh>
       )}
@@ -354,6 +539,8 @@ function ShopCornerStall({ highlighted }: { highlighted: boolean }) {
 
 export function LemonadeKiosk({
   lemonPileCount,
+  pickBurstNonce,
+  pickBurstCount,
   prep,
   maxPitcherMl,
   kioskLevel,
@@ -879,9 +1066,11 @@ export function LemonadeKiosk({
         })}
       </group>
 
-      {/* === 100-LEMON PILE BESIDE THE KIOSK === */}
+      {/* === 100K-LEMON PYRAMIDAL MOUNTAIN WITH LOD & FALLING POOL === */}
       <LemonPile
         count={lemonPileCount}
+        pickBurstNonce={pickBurstNonce}
+        pickBurstCount={pickBurstCount}
         highlighted={highlightedStation === "lemon_pile"}
       />
 

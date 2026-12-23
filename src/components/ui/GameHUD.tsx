@@ -1,7 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { INITIAL_LEMON_PILE, MAX_ROOM_PLAYERS } from "@/lib/shopCatalog";
+import {
+  INITIAL_LEMON_PILE,
+  MAX_ROOM_PLAYERS,
+  formatCompactLemonCount,
+  formatLemonCount,
+} from "@/lib/shopCatalog";
 import { requestLandscapeFullscreen } from "@/components/ui/MobileLandscapeGuard";
 import type {
   FloatingToast,
@@ -31,10 +36,12 @@ interface GameHUDProps {
   voiceStatus: VoiceStatus;
   nearbyVoicePeers: NearbyVoicePeer[];
   showMobileControls: boolean;
+  roundEnded: boolean;
   toasts: FloatingToast[];
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   onOpenShop: () => void;
   onOpenRoom: () => void;
+  onOpenRoundEnd: () => void;
   onToggleMute: () => void;
   onToggleMicMute: () => void;
   onToggleMobileControls: () => void;
@@ -103,10 +110,12 @@ export function GameHUD({
   voiceStatus,
   nearbyVoicePeers,
   showMobileControls,
+  roundEnded,
   toasts,
   mobileInputRef,
   onOpenShop,
   onOpenRoom,
+  onOpenRoundEnd,
   onToggleMute,
   onToggleMicMute,
   onToggleMobileControls,
@@ -284,8 +293,9 @@ export function GameHUD({
 
             {/* Compact Status Bar inside Menu */}
             <div className="grid grid-cols-2 gap-1.5 rounded-2xl border-2 border-yellow-200 bg-amber-50/90 p-2.5 text-xs font-extrabold text-slate-700">
-              <span>
-                🍋 الجبل: {lemonPileCount}/{INITIAL_LEMON_PILE}
+              <span className="col-span-2">
+                🍋 الجبل: {formatLemonCount(lemonPileCount)} /{" "}
+                {formatCompactLemonCount(INITIAL_LEMON_PILE)}
               </span>
               <span>
                 🫗 الوعاء: {pitcherJuiceMl}/{maxPitcherMl} مل
@@ -293,8 +303,8 @@ export function GameHUD({
               <span>⛺ كشك {kioskLevel}</span>
               <span>🥤 مباع: {cupsServed}</span>
               {openBranchesCount > 0 && (
-                <span className="col-span-2 text-emerald-700">
-                  🗺️ الفروع المفتوحة: {openBranchesCount}
+                <span className="text-emerald-700">
+                  🗺️ الفروع: {openBranchesCount}
                 </span>
               )}
             </div>
@@ -683,25 +693,37 @@ export function GameHUD({
         </div>
       )}
 
-      {/* === BOTTOM BAR: Held Item (+ Drop Button on Desktop) === */}
+      {/* === BOTTOM BAR: Held Item (or Preview Reopen Banner when Round Ended) === */}
       <div
         className={`flex items-end gap-2 ${
           showMobileControls ? "justify-center" : "justify-between"
         }`}
       >
         <div className="pointer-events-auto flex items-center gap-2">
-          <div className="rounded-2xl border-3 border-yellow-300 bg-white/95 px-3.5 py-1.5 text-xs font-black text-slate-900 shadow-lg sm:px-4 sm:py-2 sm:text-sm">
-            {getHeldLabel(heldItem, carryLimit)}
-          </div>
-          {heldItem.type !== "none" && !showMobileControls && (
+          {roundEnded ? (
             <button
               type="button"
-              onClick={onTriggerDrop}
-              className="cursor-pointer rounded-2xl border-2 border-orange-300 bg-orange-500/95 px-3 py-2 text-xs font-black text-white shadow-lg transition hover:bg-orange-600 active:scale-95"
-              title="ترك العنصر على الأرض (Q أو G)"
+              onClick={onOpenRoundEnd}
+              className="cursor-pointer rounded-2xl border-3 border-amber-300 bg-gradient-to-b from-amber-400 to-orange-500 px-4 py-2 text-xs font-black text-slate-950 shadow-xl transition hover:brightness-105 active:scale-95 sm:text-sm"
             >
-              ⬇️ ترك <kbd className="rounded bg-black/20 px-1 font-mono">Q</kbd>
+              🏆 اكتملت الجولة — عرض الملخص / بدء جولة جديدة
             </button>
+          ) : (
+            <>
+              <div className="rounded-2xl border-3 border-yellow-300 bg-white/95 px-3.5 py-1.5 text-xs font-black text-slate-900 shadow-lg sm:px-4 sm:py-2 sm:text-sm">
+                {getHeldLabel(heldItem, carryLimit)}
+              </div>
+              {heldItem.type !== "none" && !showMobileControls && (
+                <button
+                  type="button"
+                  onClick={onTriggerDrop}
+                  className="cursor-pointer rounded-2xl border-2 border-orange-300 bg-orange-500/95 px-3 py-2 text-xs font-black text-white shadow-lg transition hover:bg-orange-600 active:scale-95"
+                  title="ترك العنصر على الأرض (Q أو G)"
+                >
+                  ⬇️ ترك <kbd className="rounded bg-black/20 px-1 font-mono">Q</kbd>
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
