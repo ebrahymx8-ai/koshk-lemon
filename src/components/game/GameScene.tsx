@@ -4,7 +4,6 @@ import { Canvas } from "@react-three/fiber";
 import { DayNightAtmosphere } from "@/components/game/world/DayNightAtmosphere";
 import { CartoonEnvironment } from "@/components/game/world/CartoonEnvironment";
 import { LemonadeKiosk } from "@/components/game/world/LemonadeKiosk";
-import { LemonCarrierWorker } from "@/components/game/world/LemonCarrierWorker";
 import { ShopBarnWarehouse } from "@/components/game/world/ShopBarnWarehouse";
 import { GearTable } from "@/components/game/world/GearTable";
 import { AddonsTable } from "@/components/game/world/AddonsTable";
@@ -15,6 +14,7 @@ import { BranchKiosks } from "@/components/game/world/BranchKiosks";
 import { RemotePlayers } from "@/components/game/world/RemotePlayers";
 import type { PlayerToolKind } from "@/components/game/world/PlayerCharacterModel";
 import type { PlayerPresencePayload } from "@/lib/roomService";
+import type { MachinePlacementPreview } from "@/lib/worldLayout";
 import {
   FirstPersonController,
   type LocalPlayerPose,
@@ -23,7 +23,6 @@ import {
 import type {
   AddonStockMap,
   BranchesMap,
-  CarrierWorkerSyncPayload,
   CustomerOrderInfo,
   DayPhase,
   DroppedItem,
@@ -38,7 +37,6 @@ import type {
 
 interface GameSceneProps {
   lemonPileCount: number;
-  lemonPileRef: React.MutableRefObject<number>;
   pickBurstNonce: number;
   pickBurstCount: number;
   prep: PrepStationState;
@@ -52,12 +50,6 @@ interface GameSceneProps {
   seatingLevel: number;
   timeOfDay: DayPhase;
   branches: BranchesMap;
-  carrierEnabled: boolean;
-  roundEnded: boolean;
-  carrierIsAuthority: boolean;
-  carrierSyncRef: React.MutableRefObject<CarrierWorkerSyncPayload>;
-  onCarrierPickup: (requestedCount: number) => number;
-  onCarrierPlace: (carriedCount: number) => void;
   customers: CustomerOrderInfo[];
   droppedItems: DroppedItem[];
   heldItem: HeldItem;
@@ -72,6 +64,8 @@ interface GameSceneProps {
   servedNonce: number;
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   dropPosRef: React.MutableRefObject<[number, number, number]>;
+  placementPreviewRef: React.MutableRefObject<MachinePlacementPreview>;
+  placementRotationRef: React.MutableRefObject<number>;
   playerPoseRef: React.MutableRefObject<LocalPlayerPose>;
   roomPlayers: RoomPlayer[];
   localPlayerId: string;
@@ -81,12 +75,12 @@ interface GameSceneProps {
   onPointerLockChange?: (locked: boolean) => void;
   onTriggerInteract: () => void;
   onTriggerDrop: () => void;
+  onRotatePlacement: () => void;
   onCustomerArrived: (customerId: string) => void;
 }
 
 export function GameScene({
   lemonPileCount,
-  lemonPileRef,
   pickBurstNonce,
   pickBurstCount,
   prep,
@@ -100,12 +94,6 @@ export function GameScene({
   seatingLevel,
   timeOfDay,
   branches,
-  carrierEnabled,
-  roundEnded,
-  carrierIsAuthority,
-  carrierSyncRef,
-  onCarrierPickup,
-  onCarrierPlace,
   customers,
   droppedItems,
   heldItem,
@@ -120,6 +108,8 @@ export function GameScene({
   servedNonce,
   mobileInputRef,
   dropPosRef,
+  placementPreviewRef,
+  placementRotationRef,
   playerPoseRef,
   roomPlayers,
   localPlayerId,
@@ -129,6 +119,7 @@ export function GameScene({
   onPointerLockChange,
   onTriggerInteract,
   onTriggerDrop,
+  onRotatePlacement,
   onCustomerArrived,
 }: GameSceneProps) {
   return (
@@ -157,17 +148,6 @@ export function GameScene({
           chopAnimNonce={chopAnimNonce}
           squeezeAnimNonce={squeezeAnimNonce}
           pourAnimNonce={pourAnimNonce}
-        />
-
-        {/* Slow Animated Lemon Carrier Worker (Mountain <-> Kiosk raw delivery only; no cut/squeeze/money) */}
-        <LemonCarrierWorker
-          enabled={carrierEnabled}
-          roundEnded={roundEnded}
-          isAuthority={carrierIsAuthority}
-          lemonPileRef={lemonPileRef}
-          carrierSyncRef={carrierSyncRef}
-          onPickupFromMountain={onCarrierPickup}
-          onPlaceAtKiosk={onCarrierPlace}
         />
 
         {/* Distant Large Wooden Cow-Barn Shop Warehouse with decorative wall racks */}
@@ -242,11 +222,14 @@ export function GameScene({
           moveSpeed={moveSpeed}
           mobileInputRef={mobileInputRef}
           dropPosRef={dropPosRef}
+          placementPreviewRef={placementPreviewRef}
+          placementRotationRef={placementRotationRef}
           playerPoseRef={playerPoseRef}
           onAimChange={onAimChange}
           onPointerLockChange={onPointerLockChange}
           onTriggerInteract={onTriggerInteract}
           onTriggerDrop={onTriggerDrop}
+          onRotatePlacement={onRotatePlacement}
         />
       </Canvas>
     </div>

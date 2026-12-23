@@ -59,14 +59,12 @@ interface GameHUDProps {
   voiceStatus: VoiceStatus;
   nearbyVoicePeers: NearbyVoicePeer[];
   showMobileControls: boolean;
-  carrierEnabled: boolean;
   moveIconScale: number;
   pickIconScale: number;
   roundEnded: boolean;
   toasts: FloatingToast[];
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   onSelectBranch: (branchId: BranchId) => void;
-  onToggleCarrier: () => void;
   onToggleCupAddon: (addonId: JuiceAddonId) => void;
   onMoveIconScaleChange: (scale: number) => void;
   onPickIconScaleChange: (scale: number) => void;
@@ -81,6 +79,7 @@ interface GameHUDProps {
   onToggleMobileControls: () => void;
   onTriggerInteract: () => void;
   onTriggerDrop: () => void;
+  onRotatePlacement: () => void;
 }
 
 interface TrackedPointer {
@@ -89,10 +88,16 @@ interface TrackedPointer {
   lastY: number;
 }
 
-function getTouchInteractLabel(target: InteractTarget | null): {
+function getTouchInteractLabel(
+  target: InteractTarget | null,
+  equippedGearId: ShopItemId | null
+): {
   icon: string;
   text: string;
 } {
+  if (equippedGearId && (!target || target.station === "gear_table")) {
+    return { icon: "📦", text: "تثبيت" };
+  }
   if (!target || !target.canInteract) {
     return { icon: "✋", text: "تفاعل" };
   }
@@ -175,14 +180,12 @@ export function GameHUD({
   voiceStatus,
   nearbyVoicePeers,
   showMobileControls,
-  carrierEnabled,
   moveIconScale,
   pickIconScale,
   roundEnded,
   toasts,
   mobileInputRef,
   onSelectBranch,
-  onToggleCarrier,
   onToggleCupAddon,
   onMoveIconScaleChange,
   onPickIconScaleChange,
@@ -197,6 +200,7 @@ export function GameHUD({
   onToggleMobileControls,
   onTriggerInteract,
   onTriggerDrop,
+  onRotatePlacement,
 }: GameHUDProps) {
   // Independent multi-touch pointer tracking by pointerId
   const activePointersRef = useRef<Map<number, TrackedPointer>>(new Map());
@@ -280,7 +284,7 @@ export function GameHUD({
     }
   }, [showMobileControls, uiModalOpen, isMenuVisible, mobileInputRef]);
 
-  const touchInteract = getTouchInteractLabel(interactTarget);
+  const touchInteract = getTouchInteractLabel(interactTarget, equippedGearId);
 
   return (
     <div
@@ -479,50 +483,12 @@ export function GameHUD({
               {/* Scroll Indicator Cue on Short Landscape Screens */}
               <div className="hidden shrink-0 items-center justify-center gap-1 text-[10px] font-extrabold text-slate-400 [@media(max-height:500px)]:flex">
                 <span>⌄</span>
-                <span>اسحب للأسفل للعمال والمايك وحجم الأزرار</span>
+                <span>اسحب للأسفل للمايك والغرفة وحجم الأزرار</span>
                 <span>⌄</span>
               </div>
 
-              {/* Controls: Lemon Carrier Worker & Proximity Voice Mic */}
+              {/* Controls: Proximity Voice Mic */}
               <div className="flex shrink-0 flex-col gap-1.5">
-                {/* Lemon Carrier Worker Toggle (delivery only: mountain -> kiosk, no cutting/squeezing/money) */}
-                <button
-                  type="button"
-                  onClick={onToggleCarrier}
-                  className={`flex w-full cursor-pointer items-center justify-between rounded-2xl border-2 px-3.5 py-2 text-right text-xs font-black shadow transition active:scale-98 sm:text-sm ${
-                    carrierEnabled
-                      ? "border-orange-300 bg-orange-500 text-white hover:bg-orange-600"
-                      : "border-orange-200 bg-orange-50 text-orange-950 hover:bg-orange-100"
-                  }`}
-                >
-                  <span className="flex items-center gap-2">
-                    <span>🚶</span>
-                    <span className="flex flex-col leading-tight">
-                      <span>
-                        {carrierEnabled
-                          ? "عامل نقل الليمون: يعمل"
-                          : "عامل نقل الليمون: متوقف"}
-                      </span>
-                      <span
-                        className={`text-[10px] font-bold ${
-                          carrierEnabled ? "text-orange-100" : "text-orange-700"
-                        }`}
-                      >
-                        نقل خام فقط (بدون تقطيع أو عصر)
-                      </span>
-                    </span>
-                  </span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
-                      carrierEnabled
-                        ? "bg-white/25 text-white"
-                        : "bg-orange-200 text-orange-900"
-                    }`}
-                  >
-                    {carrierEnabled ? "مفعّل" : "تشغيل"}
-                  </span>
-                </button>
-
                 {/* Proximity Voice Mic Toggle */}
                 <button
                   type="button"
@@ -981,6 +947,46 @@ export function GameHUD({
             }}
             className="pointer-events-auto fixed z-30 flex touch-none select-none items-end gap-3"
           >
+            {Boolean(equippedGearId) && (
+              <button
+                type="button"
+                style={{
+                  touchAction: "none",
+                  width: `${dropBtnSizePx}px`,
+                  height: `${dropBtnSizePx}px`,
+                }}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  activePointersRef.current.set(e.pointerId, {
+                    role: "action",
+                    lastX: e.clientX,
+                    lastY: e.clientY,
+                  });
+                  onRotatePlacement();
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  activePointersRef.current.delete(e.pointerId);
+                }}
+                onPointerCancel={(e) => {
+                  activePointersRef.current.delete(e.pointerId);
+                }}
+                className="flex touch-none flex-col items-center justify-center rounded-full border-3 border-sky-200 bg-sky-600/95 text-center font-black text-white shadow-xl active:scale-95"
+                aria-label="تدوير الآلة"
+              >
+                <span
+                  className="leading-none"
+                  style={{ fontSize: `${Math.round(16 * pickIconScale)}px` }}
+                >
+                  🔄
+                </span>
+                <span style={{ fontSize: `${Math.round(11 * pickIconScale)}px` }}>
+                  تدوير
+                </span>
+              </button>
+            )}
+
             {(heldItem.type !== "none" || Boolean(equippedGearId)) && (
               <button
                 type="button"
@@ -1046,7 +1052,7 @@ export function GameHUD({
                 activePointersRef.current.delete(e.pointerId);
               }}
               className={`flex touch-none flex-col items-center justify-center rounded-full border-4 text-center font-black text-white shadow-xl transition active:scale-95 ${
-                interactTarget?.canInteract
+                interactTarget?.canInteract || Boolean(equippedGearId)
                   ? "border-yellow-200 bg-emerald-500/95 ring-4 ring-yellow-300/40"
                   : "border-white/70 bg-emerald-600/85"
               }`}
@@ -1075,6 +1081,28 @@ export function GameHUD({
           showMobileControls ? "items-center" : "items-start"
         }`}
       >
+        {/* Free Placement Helper Pill when holding a purchased machine */}
+        {!roundEnded &&
+          !uiModalOpen &&
+          !isMenuVisible &&
+          Boolean(equippedGearId) &&
+          heldItem.type === "none" && (
+            <div className="pointer-events-none flex flex-wrap items-center gap-1.5 rounded-2xl border-2 border-emerald-300 bg-slate-900/85 px-3 py-1.5 text-xs font-black text-white shadow-lg backdrop-blur-xs">
+              <span>📦 وضع حر: وجّه للأرض واضغط للتثبيت</span>
+              {!showMobileControls && (
+                <>
+                  <kbd className="rounded bg-white/20 px-1.5 py-0.5 font-mono text-[10px]">
+                    E
+                  </kbd>
+                  <span className="text-emerald-300">• تدوير</span>
+                  <kbd className="rounded bg-white/20 px-1.5 py-0.5 font-mono text-[10px]">
+                    R
+                  </kbd>
+                </>
+              )}
+            </div>
+          )}
+
         {/* Aimed Add-ons Table Station Prompt (bottom-aligned, keeps center crosshair clean) */}
         {!roundEnded &&
           !uiModalOpen &&
@@ -1215,6 +1243,16 @@ export function GameHUD({
               <div className="rounded-2xl border-3 border-yellow-300 bg-white/95 px-3.5 py-1.5 text-xs font-black text-slate-900 shadow-lg sm:px-4 sm:py-2 sm:text-sm">
                 {getHeldLabel(heldItem, carryLimit, equippedGearId)}
               </div>
+              {Boolean(equippedGearId) && !showMobileControls && (
+                <button
+                  type="button"
+                  onClick={onRotatePlacement}
+                  className="cursor-pointer rounded-2xl border-2 border-sky-300 bg-sky-600/95 px-3 py-2 text-xs font-black text-white shadow-lg transition hover:bg-sky-500 active:scale-95"
+                  title="تدوير الآلة قبل التثبيت (R)"
+                >
+                  🔄 تدوير <kbd className="rounded bg-black/20 px-1 font-mono">R</kbd>
+                </button>
+              )}
               {(heldItem.type !== "none" || Boolean(equippedGearId)) &&
                 !showMobileControls && (
                   <button

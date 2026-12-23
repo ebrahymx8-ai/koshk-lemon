@@ -1,4 +1,4 @@
-import type { JuiceAddonId } from "@/types/game";
+import type { JuiceAddonId, PurchasedGearMap, ShopItemId } from "@/types/game";
 
 export interface Vec3 {
   x: number;
@@ -169,3 +169,80 @@ export const WORLD_OBSTACLES: ObstacleBox[] = [
   // Interior shop counter inside the barn
   { minX: 18.9, maxX: 23.1, minZ: -22.2, maxZ: -20.8 },
 ];
+
+export interface MachinePlacementPreview {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  rotationY: number;
+  valid: boolean;
+  reason?: string;
+}
+
+const PLACEMENT_MARGIN = 0.62;
+const MACHINE_MIN_SEPARATION_SQ = 1.05 * 1.05;
+
+/**
+ * Validates whether a purchased machine can be freely placed at world (x, z):
+ * - Within reachable distance from player (1.15m..7.5m)
+ * - Inside playable plaza/yard bounds and off the moving-car asphalt road (z <= 4.7)
+ * - Clear of all world obstacles (kiosk, tables, mountain, barn walls)
+ * - Clear of other already free-placed machines
+ */
+export function validateMachinePlacement(
+  x: number,
+  z: number,
+  playerX: number,
+  playerZ: number,
+  purchasedGear: PurchasedGearMap,
+  placingItemId: ShopItemId
+): { valid: boolean; reason?: string } {
+  if (!Number.isFinite(x) || !Number.isFinite(z)) {
+    return { valid: false, reason: "موقع غير صالح" };
+  }
+
+  const distSq = (x - playerX) * (x - playerX) + (z - playerZ) * (z - playerZ);
+  if (distSq < 1.15 * 1.15) {
+    return { valid: false, reason: "ابتعد قليلاً عن موقع الوضع" };
+  }
+  if (distSq > 7.5 * 7.5) {
+    return { valid: false, reason: "الموقع بعيد جداً — اقترب أكثر" };
+  }
+
+  if (x < -28 || x > 30 || z < -26 || z > 4.7) {
+    return { valid: false, reason: "ضع الآلة داخل الساحة وبعيداً عن طريق السيارات" };
+  }
+
+  for (let i = 0; i < WORLD_OBSTACLES.length; i++) {
+    const box = WORLD_OBSTACLES[i];
+    if (
+      x > box.minX - PLACEMENT_MARGIN &&
+      x < box.maxX + PLACEMENT_MARGIN &&
+      z > box.minZ - PLACEMENT_MARGIN &&
+      z < box.maxZ + PLACEMENT_MARGIN
+    ) {
+      return { valid: false, reason: "يوجد عائق في هذا المكان" };
+    }
+  }
+
+  const entries = Object.values(purchasedGear);
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (
+      !entry ||
+      entry.itemId === placingItemId ||
+      entry.location !== "world" ||
+      !entry.position
+    ) {
+      continue;
+    }
+    const dx = x - entry.position[0];
+    const dz = z - entry.position[2];
+    if (dx * dx + dz * dz < MACHINE_MIN_SEPARATION_SQ) {
+      return { valid: false, reason: "قريب جداً من آلة أخرى موضوعة" };
+    }
+  }
+
+  return { valid: true };
+}

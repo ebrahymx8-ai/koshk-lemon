@@ -7,6 +7,7 @@ import {
   GEAR_TABLE_TOP_Y,
   getGearTableSlotWorldPos,
 } from "@/lib/worldLayout";
+import { getMachineWorldScale } from "@/lib/shopCatalog";
 import { GearItemMesh } from "@/components/game/world/GearItemVisuals";
 import type { DayPhase, PurchasedGearMap, ShopItemId } from "@/types/game";
 
@@ -44,6 +45,13 @@ export function GearTable({
     return Object.values(purchasedGear).filter(
       (entry): entry is NonNullable<typeof entry> =>
         Boolean(entry && entry.location === "table")
+    );
+  }, [purchasedGear]);
+
+  const worldMachines = useMemo(() => {
+    return Object.values(purchasedGear).filter(
+      (entry): entry is NonNullable<typeof entry> =>
+        Boolean(entry && entry.location === "world" && Array.isArray(entry.position))
     );
   }, [purchasedGear]);
 
@@ -163,10 +171,44 @@ export function GearTable({
         const isHighlighted = highlightedItemId === entry.itemId;
         return (
           <group key={entry.itemId} position={pos}>
-            <GearItemMesh itemId={entry.itemId} scale={1.08} />
+            <GearItemMesh itemId={entry.itemId} scale={1.18} />
             {isHighlighted && (
               <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.015, 0]}>
-                <ringGeometry args={[0.16, 0.22, 20]} />
+                <ringGeometry args={[0.18, 0.24, 20]} />
+                <meshBasicMaterial color="#fde047" />
+              </mesh>
+            )}
+          </group>
+        );
+      })}
+
+      {/* === LIVE SYNCED FREE-PLACED LARGE MACHINES ANYWHERE IN THE WORLD === */}
+      {worldMachines.map((entry) => {
+        const pos = entry.position!;
+        const rotY = entry.rotation ?? 0;
+        const worldScale = getMachineWorldScale(entry.itemId);
+        const isHighlighted = highlightedItemId === entry.itemId;
+        return (
+          <group
+            key={`world-${entry.itemId}`}
+            position={[pos[0], 0, pos[2]]}
+            rotation={[0, rotY, 0]}
+          >
+            {/* Grounded wooden/rubber base pad so enlarged machines look planted cleanly */}
+            <mesh position={[0, 0.018, 0]} receiveShadow>
+              <cylinderGeometry args={[0.52, 0.56, 0.036, 18]} />
+              <meshStandardMaterial color="#334155" roughness={0.78} />
+            </mesh>
+            <group position={[0, 0.036, 0]}>
+              <GearItemMesh
+                itemId={entry.itemId}
+                scale={worldScale}
+                animatePreview
+              />
+            </group>
+            {isHighlighted && (
+              <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.045, 0]}>
+                <ringGeometry args={[0.62, 0.76, 28]} />
                 <meshBasicMaterial color="#fde047" />
               </mesh>
             )}

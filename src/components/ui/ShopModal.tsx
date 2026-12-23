@@ -40,7 +40,6 @@ interface ShopModalProps {
   onUpgradeKiosk: () => void;
   onUnlockBranch: (branchId: BranchId) => void;
   onUpgradeBranch: (branchId: BranchId) => void;
-  onHireBranchWorker: (branchId: BranchId) => void;
   onResetSave: () => void;
   onOpenWorkshop: () => void;
   onClose: () => void;
@@ -50,7 +49,6 @@ const SHOP_TABS: Array<{ id: ShopTab; label: string; icon: string }> = [
   { id: "gathering", ...SHOP_CATEGORY_LABELS.gathering },
   { id: "prep", ...SHOP_CATEGORY_LABELS.prep },
   { id: "addons", ...SHOP_CATEGORY_LABELS.addons },
-  { id: "staff", ...SHOP_CATEGORY_LABELS.staff },
   { id: "marketing", ...SHOP_CATEGORY_LABELS.marketing },
   { id: "kiosk", label: "ترقيات الكشك", icon: "⛺" },
   { id: "branches", label: "الفروع", icon: "🗺️" },
@@ -72,7 +70,6 @@ export function ShopModal({
   onUpgradeKiosk,
   onUnlockBranch,
   onUpgradeBranch,
-  onHireBranchWorker,
   onResetSave,
   onOpenWorkshop,
   onClose,
@@ -402,8 +399,6 @@ export function ShopModal({
                   bState.unlocked &&
                   bState.level < MAX_BRANCH_LEVEL &&
                   balance >= upgradeCost;
-                const canHireWorker =
-                  bState.unlocked && !bState.hasWorker && balance >= def.workerCost;
 
                 return (
                   <div
@@ -514,27 +509,6 @@ export function ShopModal({
                           <span className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-black text-white">
                             ★ أقصى مستوى
                           </span>
-                        )}
-
-                        {bState.hasWorker ? (
-                          <span className="rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-black text-white">
-                            🧑‍🍳 عامل الفرع نشط (+3 ريال/كوب)
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={!canHireWorker}
-                            onClick={() => onHireBranchWorker(def.id)}
-                            className={`rounded-xl px-3.5 py-1.5 text-xs font-black shadow transition ${
-                              canHireWorker
-                                ? "cursor-pointer bg-sky-600 text-white hover:bg-sky-500"
-                                : "cursor-not-allowed bg-slate-200 text-slate-500"
-                            }`}
-                          >
-                            {canHireWorker
-                              ? `🧑‍🍳 تعيين عامل للفرع (${def.workerCost} ريال)`
-                              : `تعيين عامل (${def.workerCost} ريال • ينقصك ${Math.max(0, def.workerCost - balance)} ريال)`}
-                          </button>
                         )}
                       </div>
                     )}

@@ -14,7 +14,10 @@ import {
   WORLD_BOUNDS,
   WORLD_OBSTACLES,
   getGearTableSlotWorldPos,
+  validateMachinePlacement,
+  type MachinePlacementPreview,
 } from "@/lib/worldLayout";
+import { getMachineWorldScale } from "@/lib/shopCatalog";
 import { GearItemMesh } from "@/components/game/world/GearItemVisuals";
 import type { PlayerToolKind } from "@/components/game/world/PlayerCharacterModel";
 import type {
@@ -56,11 +59,14 @@ interface FirstPersonControllerProps {
   moveSpeed: number;
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   dropPosRef: React.MutableRefObject<[number, number, number]>;
+  placementPreviewRef: React.MutableRefObject<MachinePlacementPreview>;
+  placementRotationRef: React.MutableRefObject<number>;
   playerPoseRef: React.MutableRefObject<LocalPlayerPose>;
   onAimChange: (hit: RawAimHit | null) => void;
   onPointerLockChange?: (locked: boolean) => void;
   onTriggerInteract: () => void;
   onTriggerDrop: () => void;
+  onRotatePlacement: () => void;
 }
 
 const PLAYER_RADIUS = 0.42;
@@ -171,15 +177,22 @@ export function FirstPersonController({
   moveSpeed,
   mobileInputRef,
   dropPosRef,
+  placementPreviewRef,
+  placementRotationRef,
   playerPoseRef,
   onAimChange,
   onPointerLockChange,
   onTriggerInteract,
   onTriggerDrop,
+  onRotatePlacement,
 }: FirstPersonControllerProps) {
   const { camera } = useThree();
   const controlsRef = useRef<PointerLockControlsImpl | null>(null);
   const heldGroupRef = useRef<THREE.Group>(null);
+  const ghostGroupRef = useRef<THREE.Group>(null);
+  const ghostRingMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const ghostPadMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const ghostArrowMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const keysRef = useRef<Record<string, boolean>>({});
   const lastHitKeyRef = useRef<string>("");
   const walkBobRef = useRef<number>(0);
@@ -238,6 +251,8 @@ export function FirstPersonController({
         onTriggerInteract();
       } else if ((code === "KeyQ" || code === "KeyG") && !e.repeat) {
         onTriggerDrop();
+      } else if (code === "KeyR" && !e.repeat) {
+        onRotatePlacement();
       }
     };
 
@@ -252,6 +267,11 @@ export function FirstPersonController({
       }
     };
 
+    const onWheel = () => {
+      if (uiModalOpen || !equippedGearId) return;
+      onRotatePlacement();
+    };
+
     const onBlur = () => {
       keysRef.current = {};
     };
@@ -259,15 +279,17 @@ export function FirstPersonController({
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("wheel", onWheel, { passive: true });
     window.addEventListener("blur", onBlur);
 
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("wheel", onWheel);
       window.removeEventListener("blur", onBlur);
     };
-  }, [uiModalOpen, onTriggerInteract, onTriggerDrop]);
+  }, [uiModalOpen, equippedGearId, onTriggerInteract, onTriggerDrop, onRotatePlacement]);
 
   useFrame((state, delta) => {
     const cam = state.camera;
@@ -432,6 +454,49 @@ export function FirstPersonController({
     dropPosRef.current[1] = 0.14;
     dropPosRef.current[2] = dropCol.z;
 
+    // Live translucent Free-Placement Ghost Preview when holding a purchased machine (zero setState!)
+    const preview = placementPreviewRef.current;
+    if (equippedGearId && heldItem.type === "none") {
+      // Intersect look ray with ground plane y = 0, clamped cleanly between 1.8m and 5.4m ahead
+      let placeDist = 2.8;
+      if (camDir.current.y < -0.08) {
+        placeDist = Math.max(1.8, Math.min(5.4, -cam.position.y / camDir.current.y));
+      }
+      const px = Math.round((cam.position.x + forwardVec.current.x * placeDist) * 20) / 20;
+      const pz = Math.round((cam.position.z + forwardVec.current.z * placeDist) * 20) / 20;
+      const rotY = placementRotationRef.current;
+      const check = validateMachinePlacement(
+        px,
+        pz,
+        cam.position.x,
+        cam.position.z,
+        purchasedGear,
+        equippedGearId
+      );
+      preview.active = true;
+      preview.x = px;
+      preview.y = 0;
+      preview.z = pz;
+      preview.rotationY = rotY;
+      preview.valid = check.valid;
+      preview.reason = check.reason;
+
+      if (ghostGroupRef.current) {
+        ghostGroupRef.current.visible = true;
+        ghostGroupRef.current.position.set(px, 0.02, pz);
+        ghostGroupRef.current.rotation.set(0, rotY, 0);
+      }
+      const colorHex = check.valid ? 0x22c55e : 0xef4444;
+      if (ghostRingMatRef.current) ghostRingMatRef.current.color.setHex(colorHex);
+      if (ghostPadMatRef.current) ghostPadMatRef.current.color.setHex(colorHex);
+      if (ghostArrowMatRef.current) ghostArrowMatRef.current.color.setHex(colorHex);
+    } else {
+      preview.active = false;
+      if (ghostGroupRef.current) {
+        ghostGroupRef.current.visible = false;
+      }
+    }
+
     // Zero-allocation crosshair target evaluation
     let bestScore = -Infinity;
     let bestStation: StationId | null = null;
@@ -487,23 +552,28 @@ export function FirstPersonController({
       }
     }
 
-    // Aim at individual purchased gear items resting on the Gear Table (when hands don't already hold gear)
+    // Aim at individual purchased gear items on the Gear Table OR free-placed machines anywhere in the world
     if (!equippedGearId) {
       const gearValues = Object.values(purchasedGear);
       for (let i = 0; i < gearValues.length; i++) {
         const g = gearValues[i];
-        if (!g || g.location !== "table") continue;
-        const pos = getGearTableSlotWorldPos(g.slotIndex);
+        if (!g || (g.location !== "table" && g.location !== "world")) continue;
+        const pos =
+          g.location === "world" && g.position
+            ? g.position
+            : getGearTableSlotWorldPos(g.slotIndex);
+        const aimY = g.location === "world" ? 0.45 : pos[1] + 0.1;
         toTarget.current.set(
           pos[0] - cam.position.x,
-          pos[1] + 0.1 - cam.position.y,
+          aimY - cam.position.y,
           pos[2] - cam.position.z
         );
         const dist = toTarget.current.length();
-        if (dist > 3.9 || dist < 0.1) continue;
+        const maxRange = g.location === "world" ? 4.6 : 3.9;
+        if (dist > maxRange || dist < 0.1) continue;
         toTarget.current.divideScalar(dist);
         const dot = camDir.current.dot(toTarget.current);
-        if (dot < 0.88) continue;
+        if (dot < (g.location === "world" ? 0.85 : 0.88)) continue;
         const score = dot * 3.25 - dist * 0.22;
         if (score > bestScore) {
           bestScore = score;
@@ -601,6 +671,46 @@ export function FirstPersonController({
           onPointerLockChange?.(false);
         }}
       />
+
+      {/* Translucent Free-Placement Ghost Preview (green = valid, red = blocked) */}
+      <group ref={ghostGroupRef} visible={false}>
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
+          <ringGeometry args={[0.56, 0.7, 28]} />
+          <meshBasicMaterial
+            ref={ghostRingMatRef}
+            color="#22c55e"
+            transparent
+            opacity={0.85}
+          />
+        </mesh>
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.012, 0]}>
+          <circleGeometry args={[0.56, 24]} />
+          <meshBasicMaterial
+            ref={ghostPadMatRef}
+            color="#22c55e"
+            transparent
+            opacity={0.28}
+          />
+        </mesh>
+        {/* Front-facing orientation arrow */}
+        <mesh position={[0, 0.05, 0.78]} rotation={[Math.PI / 2, 0, 0]}>
+          <coneGeometry args={[0.14, 0.28, 8]} />
+          <meshBasicMaterial
+            ref={ghostArrowMatRef}
+            color="#22c55e"
+            transparent
+            opacity={0.9}
+          />
+        </mesh>
+        {equippedGearId && heldItem.type === "none" && (
+          <group position={[0, 0.036, 0]}>
+            <GearItemMesh
+              itemId={equippedGearId}
+              scale={getMachineWorldScale(equippedGearId)}
+            />
+          </group>
+        )}
+      </group>
 
       {/* First-Person Animated Hands, Cup Tray & Held Item Socket */}
       <group

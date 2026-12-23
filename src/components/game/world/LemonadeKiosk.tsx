@@ -381,78 +381,6 @@ function LemonPile({
   );
 }
 
-function HelperWorkerNPC({
-  position,
-  shirtColor = "#ef4444",
-  capColor = "#ef4444",
-  phaseOffset = 0,
-}: {
-  position: [number, number, number];
-  shirtColor?: string;
-  capColor?: string;
-  phaseOffset?: number;
-}) {
-  const groupRef = useRef<THREE.Group>(null);
-  const armRef = useRef<THREE.Mesh>(null);
-
-  useFrame(({ clock }) => {
-    const t = clock.getElapsedTime() + phaseOffset;
-    if (groupRef.current) {
-      groupRef.current.position.y = Math.abs(Math.sin(t * 4)) * 0.08;
-      groupRef.current.rotation.y = Math.sin(t * 1.4) * 0.35;
-    }
-    if (armRef.current) {
-      armRef.current.rotation.x = -0.6 + Math.sin(t * 6) * 0.45;
-    }
-  });
-
-  return (
-    <group ref={groupRef} position={position}>
-      {/* Legs */}
-      <mesh position={[-0.14, 0.38, 0]} castShadow>
-        <capsuleGeometry args={[0.1, 0.45, 6, 8]} />
-        <meshStandardMaterial color="#1d4ed8" roughness={0.7} />
-      </mesh>
-      <mesh position={[0.14, 0.38, 0]} castShadow>
-        <capsuleGeometry args={[0.1, 0.45, 6, 8]} />
-        <meshStandardMaterial color="#1d4ed8" roughness={0.7} />
-      </mesh>
-      {/* Torso with bright yellow apron */}
-      <mesh position={[0, 1.02, 0]} castShadow>
-        <boxGeometry args={[0.52, 0.68, 0.34]} />
-        <meshStandardMaterial color={shirtColor} roughness={0.6} />
-      </mesh>
-      <mesh position={[0, 0.96, 0.18]}>
-        <boxGeometry args={[0.42, 0.54, 0.04]} />
-        <meshStandardMaterial color="#fde047" roughness={0.6} />
-      </mesh>
-      {/* Animated right arm */}
-      <mesh ref={armRef} position={[0.36, 1.05, 0.14]} castShadow>
-        <capsuleGeometry args={[0.09, 0.4, 6, 8]} />
-        <meshStandardMaterial color="#fdba74" roughness={0.6} />
-      </mesh>
-      <mesh position={[-0.36, 1.0, 0.06]} castShadow>
-        <capsuleGeometry args={[0.09, 0.4, 6, 8]} />
-        <meshStandardMaterial color="#fdba74" roughness={0.6} />
-      </mesh>
-      {/* Head */}
-      <mesh position={[0, 1.6, 0]} castShadow>
-        <sphereGeometry args={[0.25, 14, 14]} />
-        <meshStandardMaterial color="#fed7aa" roughness={0.6} />
-      </mesh>
-      {/* Worker cap */}
-      <mesh position={[0, 1.82, 0]} castShadow>
-        <cylinderGeometry args={[0.24, 0.26, 0.18, 12]} />
-        <meshStandardMaterial color={capColor} roughness={0.5} />
-      </mesh>
-      <mesh position={[0, 1.76, 0.16]}>
-        <boxGeometry args={[0.36, 0.05, 0.24]} />
-        <meshStandardMaterial color="#ffffff" roughness={0.5} />
-      </mesh>
-    </group>
-  );
-}
-
 export function LemonadeKiosk({
   lemonPileCount,
   pickBurstNonce,
@@ -503,8 +431,6 @@ export function LemonadeKiosk({
   const hasGravityPipe = ownedUpgrades.includes("gravity_pipe");
   const hasNeonSign = ownedUpgrades.includes("neon_sign");
   const hasLoudspeaker = ownedUpgrades.includes("loudspeaker");
-  const hasPrepWorker = ownedUpgrades.includes("worker_prep");
-  const hasCashierWorker = ownedUpgrades.includes("worker_cashier");
 
   useEffect(() => {
     if (chopAnimNonce !== lastChopRef.current) {
@@ -856,18 +782,18 @@ export function LemonadeKiosk({
           </group>
         )}
 
-        {/* PAID ACCESSORY: Lemonade Pail beside the pitcher */}
+        {/* PAID ACCESSORY: Lemonade Pail beside the pitcher (prominently scaled) */}
         {hasLemonadePail && (
-          <group position={[0.58, 1.06, -0.25]}>
-            <mesh position={[0, 0.17, 0]} castShadow>
+          <group position={[0.62, 1.06, -0.25]} scale={1.32}>
+            <mesh position={[0, 0.16, 0]} castShadow>
               <cylinderGeometry args={[0.2, 0.16, 0.32, 14]} />
               <meshStandardMaterial color="#facc15" roughness={0.45} />
             </mesh>
-            <mesh position={[0, 0.33, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <mesh position={[0, 0.32, 0]} rotation={[Math.PI / 2, 0, 0]}>
               <torusGeometry args={[0.2, 0.02, 6, 16]} />
               <meshStandardMaterial color="#cbd5e1" metalness={0.6} roughness={0.25} />
             </mesh>
-            <mesh position={[0, 0.25, 0]}>
+            <mesh position={[0, 0.24, 0]}>
               <cylinderGeometry args={[0.17, 0.15, 0.14, 12]} />
               <meshStandardMaterial
                 color="#ffe600"
@@ -878,9 +804,9 @@ export function LemonadeKiosk({
           </group>
         )}
 
-        {/* PAID ACCESSORY: Rolling Oak Barrel Cart parked right next to left side of kiosk */}
+        {/* PAID ACCESSORY: Rolling Oak Barrel Cart parked right next to left side of kiosk (prominently scaled, grounded at y=0) */}
         {hasBarrelCart && (
-          <group position={[-3.05, 0, -0.1]}>
+          <group position={[-3.25, 0, -0.1]} scale={1.32}>
             <mesh position={[0, 0.62, 0]} rotation={[0, 0, Math.PI / 2]} castShadow>
               <cylinderGeometry args={[0.42, 0.4, 0.88, 14]} />
               <meshStandardMaterial color="#b45309" roughness={0.78} />
@@ -905,9 +831,9 @@ export function LemonadeKiosk({
           </group>
         )}
 
-        {/* PAID ACCESSORY: Overhead Gravity Pipe carrying lemonade from juicer to cups */}
+        {/* PAID ACCESSORY: Overhead Gravity Pipe carrying lemonade from juicer to cups (prominently scaled) */}
         {hasGravityPipe && (
-          <group position={[0.62, 1.82, 0]}>
+          <group position={[0.62, 1.98, 0]} scale={[1.08, 1.25, 1.25]}>
             <mesh rotation={[0, 0, Math.PI / 2]} castShadow>
               <cylinderGeometry args={[0.06, 0.06, 1.32, 12]} />
               <meshStandardMaterial color="#bae6fd" transparent opacity={0.52} roughness={0.12} />
@@ -1021,13 +947,14 @@ export function LemonadeKiosk({
         ))}
       </group>
 
-      {/* === STATION 2: MEASURING PITCHER / JUICER (x = 0, y = 1.06, z = 1.15) === */}
+      {/* === STATION 2: MEASURING PITCHER / JUICER (prominently scaled when machine upgraded) === */}
       <group
         position={[
           STATION_POSITIONS.juicer.x,
           1.06,
           STATION_POSITIONS.juicer.z,
         ]}
+        scale={juicerTier !== "none" || hasElectricJuicer ? 1.3 : 1}
       >
         {/* Base mat / Electric juicer motor housing */}
         {hasElectricJuicer ? (
@@ -1267,24 +1194,6 @@ export function LemonadeKiosk({
         pickBurstCount={pickBurstCount}
         highlighted={highlightedStation === "lemon_pile"}
       />
-
-      {/* === HIRED STAFF WORKER NPCs === */}
-      {hasPrepWorker && (
-        <HelperWorkerNPC
-          position={[-1.95, 0, 0.05]}
-          shirtColor="#14b8a6"
-          capColor="#0f766e"
-          phaseOffset={0}
-        />
-      )}
-      {hasCashierWorker && (
-        <HelperWorkerNPC
-          position={[1.95, 0, 0.05]}
-          shirtColor="#ef4444"
-          capColor="#dc2626"
-          phaseOffset={1.6}
-        />
-      )}
     </group>
   );
 }

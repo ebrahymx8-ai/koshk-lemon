@@ -17,12 +17,12 @@ import {
   getSeatingLevel,
   normalizeActiveBranchId,
   normalizeAddonList,
+  sanitizeOwnedUpgrades,
 } from "@/lib/shopCatalog";
 import type {
   AddonStockMap,
   BranchId,
   BranchesMap,
-  CarrierWorkerSyncPayload,
   DayPhase,
   HeldItem,
   JuiceAddonId,
@@ -41,8 +41,6 @@ const LEGACY_LOCAL_SAVE_KEY = "koshk-lemon-local-save-v2";
 const TOUCH_SCALE_STORAGE_KEY = "koshk-lemon-touch-scale-v1";
 const BROADCAST_CHANNEL_NAME = "koshk-lemon-rooms-v1";
 const PRESENCE_CHANNEL_NAME = "koshk-lemon-presence-v1";
-const CARRIER_CHANNEL_NAME = "koshk-lemon-carrier-v1";
-const CARRIER_PRESENCE_DOC_ID = "_carrier_worker";
 const VOICE_SIGNAL_CHANNEL_NAME = "koshk-lemon-voice-signals-v1";
 const PLAYER_COLORS = ["#ef4444", "#3b82f6", "#10b981"];
 
@@ -291,14 +289,57 @@ export function normalizePurchasedGear(
       Boolean(holder) &&
       (!activePlayerIds || activePlayerIds.has(holder as string));
 
-    result[id] = {
-      itemId: id,
-      owned: true,
-      placedOnTable: !holderValid,
-      location: holderValid ? "held" : "table",
-      heldByPlayerId: holderValid ? holder : null,
-      slotIndex,
-    };
+    const hasWorldPos =
+      existing?.location === "world" &&
+      Array.isArray(existing.position) &&
+      existing.position.length === 3 &&
+      Number.isFinite(existing.position[0]) &&
+      Number.isFinite(existing.position[2]);
+
+    const rotY =
+      typeof existing?.rotation === "number" && Number.isFinite(existing.rotation)
+        ? Math.round(existing.rotation * 1000) / 1000
+        : 0;
+
+    if (holderValid) {
+      result[id] = {
+        itemId: id,
+        owned: true,
+        placedOnTable: false,
+        placed: false,
+        location: "held",
+        rotation: rotY,
+        heldByPlayerId: holder,
+        slotIndex,
+      };
+    } else if (hasWorldPos && existing?.position) {
+      result[id] = {
+        itemId: id,
+        owned: true,
+        placedOnTable: false,
+        placed: true,
+        location: "world",
+        position: [
+          Math.round(existing.position[0] * 100) / 100,
+          0,
+          Math.round(existing.position[2] * 100) / 100,
+        ],
+        rotation: rotY,
+        heldByPlayerId: null,
+        slotIndex,
+      };
+    } else {
+      result[id] = {
+        itemId: id,
+        owned: true,
+        placedOnTable: true,
+        placed: true,
+        location: "table",
+        rotation: rotY,
+        heldByPlayerId: null,
+        slotIndex,
+      };
+    }
   }
 
   return result;
@@ -317,6 +358,7 @@ function releaseGearHeldBy(
         ...entry,
         owned: true,
         placedOnTable: true,
+        placed: true,
         location: "table",
         heldByPlayerId: null,
       };
@@ -354,9 +396,7 @@ export function readLocalSave(): LocalSaveSnapshot | null {
     const rawV3 = window.localStorage.getItem(LOCAL_SAVE_KEY);
     if (rawV3) {
       const parsed = JSON.parse(rawV3) as Partial<LocalSaveSnapshot>;
-      const ownedUpgrades = Array.isArray(parsed.ownedUpgrades)
-        ? parsed.ownedUpgrades
-        : [];
+      const ownedUpgrades = sanitizeOwnedUpgrades(parsed.ownedUpgrades);
       const seatingLevel = getSeatingLevel(ownedUpgrades);
       return {
         balance: typeof parsed.balance === "number" ? Math.max(0, parsed.balance) : 0,
@@ -389,7 +429,7 @@ export function readLocalSave(): LocalSaveSnapshot | null {
     const rawLegacy = window.localStorage.getItem(LEGACY_LOCAL_SAVE_KEY);
     if (!rawLegacy) return null;
     const legacy = JSON.parse(rawLegacy) as Partial<LocalSaveSnapshot>;
-    const legacyOwned = Array.isArray(legacy.ownedUpgrades) ? legacy.ownedUpgrades : [];
+    const legacyOwned = sanitizeOwnedUpgrades(legacy.ownedUpgrades);
     return {
       balance: typeof legacy.balance === "number" ? Math.max(0, legacy.balance) : 0,
       cupsServed:
@@ -435,7 +475,7 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
     ? raw.players.map((p, idx) => normalizePlayer(p, idx))
     : [];
   const hostId = raw.hostId || players[0]?.id || "";
-  const ownedUpgrades = Array.isArray(raw.ownedUpgrades) ? raw.ownedUpgrades : [];
+  const ownedUpgrades = sanitizeOwnedUpgrades(raw.ownedUpgrades);
   const playerIds = new Set(players.map((p) => p.id));
   const derivedSeatingLevel = getSeatingLevel(ownedUpgrades);
   const tableLightingOwned =
@@ -450,7 +490,6 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
     kickedPlayerIds: Array.isArray(raw.kickedPlayerIds) ? raw.kickedPlayerIds : [],
     processedTxIds: Array.isArray(raw.processedTxIds) ? raw.processedTxIds.slice(-80) : [],
     activeBranchId: normalizeActiveBranchId(raw.activeBranchId),
-    carrierEnabled: Boolean(raw.carrierEnabled),
     timeOfDay: normalizeDayPhase(raw.timeOfDay),
     tableLightingOwned,
     seatingOwned,
@@ -525,7 +564,6 @@ export async function createRoom(
     purchasedGear?: PurchasedGearMap;
     kioskLevel: number;
     activeBranchId: BranchId;
-    carrierEnabled?: boolean;
     timeOfDay?: DayPhase;
     addonStock?: AddonStockMap;
     branches: BranchesMap;
@@ -544,7 +582,7 @@ export async function createRoom(
     kicked: false,
   };
 
-  const seedOwned = seedState?.ownedUpgrades ?? [];
+  const seedOwned = sanitizeOwnedUpgrades(seedState?.ownedUpgrades);
   const seedSeatingLevel = getSeatingLevel(seedOwned);
   const initialRoom: RoomState = {
     code,
@@ -554,7 +592,6 @@ export async function createRoom(
     kickedPlayerIds: [],
     processedTxIds: [],
     activeBranchId: normalizeActiveBranchId(seedState?.activeBranchId),
-    carrierEnabled: Boolean(seedState?.carrierEnabled),
     timeOfDay: normalizeDayPhase(seedState?.timeOfDay),
     tableLightingOwned: seedOwned.includes("table_lighting"),
     seatingOwned: seedSeatingLevel > 0,
@@ -1220,7 +1257,6 @@ export async function syncRoomProgress(
       | "purchasedGear"
       | "kioskLevel"
       | "activeBranchId"
-      | "carrierEnabled"
       | "timeOfDay"
       | "addonStock"
       | "branches"
@@ -1550,7 +1586,7 @@ export function subscribeRoomPresence(
 ): () => void {
   const code = normalizeRoomCode(codeInput);
   const handle = (raw: PlayerPresencePayload) => {
-    if (!raw || !raw.playerId || raw.playerId === CARRIER_PRESENCE_DOC_ID) return;
+    if (!raw || !raw.playerId || raw.playerId.startsWith("_")) return;
     if (raw.playerId === localPlayerId) {
       if (raw.kicked) {
         onLocalKicked?.();
@@ -1609,112 +1645,6 @@ export function subscribeRoomPresence(
     channel.onmessage = (evt: MessageEvent) => {
       if (evt.data?.type === "presence-update" && evt.data?.code === code) {
         handle(evt.data.payload as PlayerPresencePayload);
-      }
-    };
-  }
-
-  return () => {
-    if (channel) {
-      channel.close();
-    }
-  };
-}
-
-export async function updateCarrierWorkerState(
-  codeInput: string,
-  mode: "firebase" | "local",
-  payload: CarrierWorkerSyncPayload
-): Promise<void> {
-  const code = normalizeRoomCode(codeInput);
-  const normalized: CarrierWorkerSyncPayload = {
-    enabled: Boolean(payload.enabled),
-    phase: payload.phase,
-    position: [
-      Math.round(payload.position[0] * 100) / 100,
-      Math.round(payload.position[1] * 100) / 100,
-      Math.round(payload.position[2] * 100) / 100,
-    ],
-    rotationY: Math.round(payload.rotationY * 100) / 100,
-    carryingCount: Math.max(0, Math.floor(payload.carryingCount)),
-    pickNonce: Math.max(0, Math.floor(payload.pickNonce)),
-    updatedAt: Date.now(),
-  };
-
-  if (mode === "firebase") {
-    const db = getFirebaseDb();
-    if (db) {
-      try {
-        const ref = doc(db, "rooms", code, "presence", CARRIER_PRESENCE_DOC_ID);
-        await setDoc(ref, {
-          ...normalized,
-          playerId: CARRIER_PRESENCE_DOC_ID,
-        });
-        return;
-      } catch {
-        // Ignore transient network errors
-      }
-    }
-  }
-
-  if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-    try {
-      const channel = new BroadcastChannel(CARRIER_CHANNEL_NAME);
-      channel.postMessage({ type: "carrier-update", code, payload: normalized });
-      channel.close();
-    } catch {
-      // Ignore BroadcastChannel errors
-    }
-  }
-}
-
-export function subscribeCarrierWorkerState(
-  codeInput: string,
-  mode: "firebase" | "local",
-  onCarrier: (payload: CarrierWorkerSyncPayload) => void
-): () => void {
-  const code = normalizeRoomCode(codeInput);
-  const handle = (raw: Partial<CarrierWorkerSyncPayload>) => {
-    if (!raw || !Array.isArray(raw.position)) return;
-    onCarrier({
-      enabled: Boolean(raw.enabled),
-      phase: raw.phase ?? "idle",
-      position: [
-        raw.position[0] ?? -1.45,
-        raw.position[1] ?? 0,
-        raw.position[2] ?? -0.45,
-      ],
-      rotationY: typeof raw.rotationY === "number" ? raw.rotationY : 0,
-      carryingCount: typeof raw.carryingCount === "number" ? raw.carryingCount : 0,
-      pickNonce: typeof raw.pickNonce === "number" ? raw.pickNonce : 0,
-      updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
-    });
-  };
-
-  if (mode === "firebase") {
-    const db = getFirebaseDb();
-    if (db) {
-      const ref = doc(db, "rooms", code, "presence", CARRIER_PRESENCE_DOC_ID);
-      const unsub: Unsubscribe = onSnapshot(
-        ref,
-        (snap) => {
-          if (snap.exists()) {
-            handle(snap.data() as Partial<CarrierWorkerSyncPayload>);
-          }
-        },
-        () => {
-          // Ignore transient listener errors
-        }
-      );
-      return unsub;
-    }
-  }
-
-  let channel: BroadcastChannel | null = null;
-  if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-    channel = new BroadcastChannel(CARRIER_CHANNEL_NAME);
-    channel.onmessage = (evt: MessageEvent) => {
-      if (evt.data?.type === "carrier-update" && evt.data?.code === code) {
-        handle(evt.data.payload as Partial<CarrierWorkerSyncPayload>);
       }
     };
   }

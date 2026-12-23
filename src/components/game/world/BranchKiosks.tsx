@@ -14,16 +14,12 @@ function BranchMiniKiosk({
   state: BranchRuntimeState;
 }) {
   const beaconRef = useRef<THREE.Group>(null);
-  const workerRef = useRef<THREE.Group>(null);
 
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
     if (beaconRef.current) {
       beaconRef.current.rotation.y = t * 1.4;
       beaconRef.current.position.y = 3.15 + Math.sin(t * 2.6) * 0.12;
-    }
-    if (workerRef.current) {
-      workerRef.current.position.y = Math.abs(Math.sin(t * 4.5)) * 0.07;
     }
   });
 
@@ -110,24 +106,6 @@ function BranchMiniKiosk({
           <meshStandardMaterial color="#22c55e" />
         </mesh>
       </group>
-
-      {/* Mini branch worker when assigned */}
-      {state.hasWorker && (
-        <group ref={workerRef} position={[0, 0, -0.82]}>
-          <mesh position={[0, 0.86, 0]} castShadow>
-            <boxGeometry args={[0.46, 0.62, 0.28]} />
-            <meshStandardMaterial color={def.accent} roughness={0.6} />
-          </mesh>
-          <mesh position={[0, 1.4, 0]} castShadow>
-            <sphereGeometry args={[0.22, 12, 12]} />
-            <meshStandardMaterial color="#fed7aa" roughness={0.6} />
-          </mesh>
-          <mesh position={[0, 1.6, 0]}>
-            <cylinderGeometry args={[0.21, 0.23, 0.14, 10]} />
-            <meshStandardMaterial color="#fde047" />
-          </mesh>
-        </group>
-      )}
     </group>
   );
 }

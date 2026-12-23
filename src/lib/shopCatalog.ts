@@ -150,7 +150,6 @@ export const SHOP_CATEGORY_LABELS: Record<
   gathering: { label: "أدوات الجمع", icon: "🧺" },
   prep: { label: "أجهزة التحضير", icon: "⚙️" },
   addons: { label: "إضافات العصير", icon: "🧊" },
-  staff: { label: "الموظفون", icon: "🧑‍🍳" },
   marketing: { label: "التسويق والجذب", icon: "📢" },
 };
 
@@ -401,49 +400,7 @@ export const SHOP_ITEMS: ShopItem[] = [
     effectLabel: "+14 ريال لكل كوب",
   },
 
-  // === 4. الموظفون ===
-  {
-    id: "worker_gatherer",
-    category: "staff",
-    name: "عامل نقل الليمون من الجبل",
-    description: "يمشي بهدوء بين الجبل والكشك لنقل الليمون الخام فقط، بدون تقطيع أو عصر أو بيع.",
-    price: 200,
-    icon: "🚶",
-    accent: "#f97316",
-    effectLabel: "نقل ليمون خام فقط",
-  },
-  {
-    id: "worker_prep",
-    category: "staff",
-    name: "عامل تحضير وعصر",
-    description: "يقطّع ويعصر الليمون تلقائياً ليملأ الوعاء بشكل متواصل.",
-    price: 290,
-    icon: "🧑‍🍳",
-    accent: "#14b8a6",
-    effectLabel: "تعبئة عصير تلقائية",
-  },
-  {
-    id: "worker_cashier",
-    category: "staff",
-    name: "كاشير / بائع عند الكشك",
-    description: "يخدم الزبائن المنتظرين تلقائياً عند توفر عصير جاهز فعلياً في الوعاء.",
-    price: 380,
-    icon: "💵",
-    accent: "#ef4444",
-    effectLabel: "خدمة تلقائية من المخزون",
-  },
-  {
-    id: "worker_manager",
-    category: "staff",
-    name: "مدير وردية",
-    description: "ينظّم الفريق ويضاعف دخل الموظفين (+50%) ويهدّئ الزبائن (+6 ثوانٍ).",
-    price: 550,
-    icon: "👔",
-    accent: "#6366f1",
-    effectLabel: "إنتاجية +50% • صبر +6ث",
-  },
-
-  // === 5. التسويق والجذب ===
+  // === 4. التسويق والجذب ===
   {
     id: "neon_sign",
     category: "marketing",
@@ -534,6 +491,47 @@ export const KIOSK_LEVELS: KioskLevelDefinition[] = [
   },
 ];
 
+const VALID_SHOP_ITEM_IDS = new Set<string>(SHOP_ITEMS.map((item) => item.id));
+
+export function isValidShopItemId(id: unknown): id is ShopItemId {
+  return typeof id === "string" && VALID_SHOP_ITEM_IDS.has(id);
+}
+
+export function sanitizeOwnedUpgrades(input?: unknown[]): ShopItemId[] {
+  if (!Array.isArray(input)) return [];
+  const unique = new Set<ShopItemId>();
+  for (const id of input) {
+    if (isValidShopItemId(id)) {
+      unique.add(id);
+    }
+  }
+  return Array.from(unique);
+}
+
+/**
+ * Prominent world scale for purchased machines & equipment when placed freely on the ground/plaza.
+ */
+export function getMachineWorldScale(itemId: ShopItemId): number {
+  switch (itemId) {
+    case "twin_press":
+      return 2.85;
+    case "chopping_lever":
+    case "lever_press":
+    case "gravity_pipe":
+      return 2.65;
+    case "barrel_cart":
+    case "lemonade_pail":
+    case "hand_juicer":
+    case "electric_juicer":
+    case "manual_juicer":
+    case "ice_mint_blender":
+    case "auto_cup_dispenser":
+      return 2.45;
+    default:
+      return 2.0;
+  }
+}
+
 export function getShopItem(id: ShopItemId): ShopItem {
   const found = SHOP_ITEMS.find((item) => item.id === id);
   if (!found) {
@@ -558,19 +556,18 @@ export function getBranchUpgradeCost(id: BranchId, currentLevel: number): number
  */
 export function getBranchPerSaleBonus(
   id: BranchId,
-  state: { unlocked: boolean; level: number; hasWorker: boolean }
+  state: { unlocked: boolean; level: number; hasWorker?: boolean }
 ): number {
   if (!state.unlocked) return 0;
   const def = getBranchDef(id);
   const baseUnit =
     id === "al_awali" ? 0 : Math.max(2, Math.round(def.baseIncomePerTick / 6));
   const levelBonus = Math.max(0, state.level - 1) * 2;
-  const workerBonus = state.hasWorker ? 3 : 0;
-  return baseUnit + levelBonus + workerBonus;
+  return baseUnit + levelBonus;
 }
 
 export function getTotalBranchesSaleBonus(
-  branches?: Record<BranchId, { unlocked: boolean; level: number; hasWorker: boolean }>
+  branches?: Record<BranchId, { unlocked: boolean; level: number; hasWorker?: boolean }>
 ): number {
   if (!branches) return 0;
   return BRANCH_DEFINITIONS.reduce(
@@ -767,7 +764,6 @@ export function getCustomerPatienceBonusSec(
   let bonus = getKioskLevelDef(kioskLevel).patienceBonusSec;
   if (owned.includes("loudspeaker")) bonus += 8;
   if (owned.includes("promo_campaign")) bonus += 12;
-  if (owned.includes("worker_manager")) bonus += 6;
   return bonus;
 }
 

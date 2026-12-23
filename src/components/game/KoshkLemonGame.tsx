@@ -50,11 +50,9 @@ import {
   readTouchScaleSettings,
   sendPlayerHeartbeat,
   signalImmediateExit,
-  subscribeCarrierWorkerState,
   subscribeRoomPresence,
   subscribeToRoom,
   syncRoomProgress,
-  updateCarrierWorkerState,
   updatePlayerPresence,
   writeLocalSave,
   writeTouchScaleSettings,
@@ -67,7 +65,7 @@ import {
   computeDistance3D,
   computeProximityGain,
 } from "@/lib/proximityVoice";
-import { PLAYER_SPAWN } from "@/lib/worldLayout";
+import { PLAYER_SPAWN, type MachinePlacementPreview } from "@/lib/worldLayout";
 import { playGameSound } from "@/lib/sound";
 import type {
   LocalPlayerPose,
@@ -84,7 +82,6 @@ import type {
   AddonStockMap,
   BranchId,
   BranchesMap,
-  CarrierWorkerSyncPayload,
   CustomerOrderInfo,
   DayPhase,
   DroppedItem,
@@ -204,7 +201,6 @@ export function KoshkLemonGame() {
   const [ownedUpgrades, setOwnedUpgrades] = useState<ShopItemId[]>([]);
   const [purchasedGear, setPurchasedGear] = useState<PurchasedGearMap>({});
   const [kioskLevel, setKioskLevel] = useState<number>(1);
-  const [carrierEnabled, setCarrierEnabled] = useState<boolean>(false);
   const [timeOfDay, setTimeOfDay] = useState<DayPhase>("day");
   const [activeBranchId, setActiveBranchId] = useState<BranchId>(
     DEFAULT_ACTIVE_BRANCH_ID
@@ -282,17 +278,15 @@ export function KoshkLemonGame() {
   const localProcessedTxRef = useRef<Set<string>>(new Set());
   const servedCustomerIdsRef = useRef<Set<string>>(new Set());
   const prepRef = useRef<PrepStationState>(prep);
-  const customersRef = useRef<CustomerOrderInfo[]>(customers);
-  const lemonPileRef = useRef<number>(lemonPileCount);
   const addonStockRef = useRef<AddonStockMap>(addonStock);
-  const carrierSyncRef = useRef<CarrierWorkerSyncPayload>({
-    enabled: false,
-    phase: "idle",
-    position: [-1.45, 0, -0.22],
+  const placementRotationRef = useRef<number>(0);
+  const placementPreviewRef = useRef<MachinePlacementPreview>({
+    active: false,
+    x: 0,
+    y: 0,
+    z: 0,
     rotationY: 0,
-    carryingCount: 0,
-    pickNonce: 0,
-    updatedAt: 0,
+    valid: false,
   });
 
   const [micMuted, setMicMuted] = useState<boolean>(false);
@@ -339,9 +333,6 @@ export function KoshkLemonGame() {
         setPurchasedGear(
           normalizePurchasedGear(saved.ownedUpgrades, saved.purchasedGear)
         );
-        if (saved.ownedUpgrades.includes("worker_gatherer")) {
-          setCarrierEnabled(true);
-        }
         setKioskLevel(saved.kioskLevel);
         setActiveBranchId(saved.activeBranchId);
         if (saved.timeOfDay) {
@@ -415,14 +406,6 @@ export function KoshkLemonGame() {
   useEffect(() => {
     prepRef.current = prep;
   }, [prep]);
-
-  useEffect(() => {
-    customersRef.current = customers;
-  }, [customers]);
-
-  useEffect(() => {
-    lemonPileRef.current = lemonPileCount;
-  }, [lemonPileCount]);
 
   useEffect(() => {
     addonStockRef.current = addonStock;
@@ -502,7 +485,6 @@ export function KoshkLemonGame() {
       setPurchasedGear(updated.purchasedGear);
       setKioskLevel(updated.kioskLevel);
       setActiveBranchId(updated.activeBranchId);
-      setCarrierEnabled(Boolean(updated.carrierEnabled));
       setTimeOfDay(updated.timeOfDay);
       setAddonStock(updated.addonStock);
       setBranches(updated.branches);
@@ -933,7 +915,6 @@ export function KoshkLemonGame() {
           | "purchasedGear"
           | "kioskLevel"
           | "activeBranchId"
-          | "carrierEnabled"
           | "timeOfDay"
           | "addonStock"
           | "branches"
@@ -1182,10 +1163,9 @@ export function KoshkLemonGame() {
     }
   }, [customers, muted, pushToast, roundEnded]);
 
-  // Staff automation (solo or Host ONLY; gatherer is now the slow physical LemonCarrierWorker, NEVER cuts/squeezes/adds money!)
+  // Day -> Sunset -> Night atmospheric cycle (driven by Solo or Room Host and synced across Firestore room)
   const isHostOrSolo = !room || room.hostId === localPlayerId;
 
-  // Day -> Sunset -> Night atmospheric cycle (driven by Solo or Room Host and synced across Firestore room)
   useEffect(() => {
     if (roundEnded || !isHostOrSolo) return;
     const order: DayPhase[] = ["day", "sunset", "night"];
@@ -1207,170 +1187,13 @@ export function KoshkLemonGame() {
     return () => window.clearInterval(timer);
   }, [isHostOrSolo, roundEnded, syncIfInRoom, pushToast]);
 
-  // Sync Lemon Carrier Worker position & phase across online room (pure ref updates; zero setState in useFrame)
-  useEffect(() => {
-    if (!room?.code || room.closed) return;
-    const code = room.code;
-    const mode = room.mode;
-
-    if (!isHostOrSolo) {
-      return subscribeCarrierWorkerState(code, mode, (payload) => {
-        carrierSyncRef.current = payload;
-      });
-    }
-
-    let lastKey = "";
-    const timer = window.setInterval(() => {
-      if (roomRef.current?.closed) return;
-      const s = carrierSyncRef.current;
-      const key = `${s.enabled ? 1 : 0}:${s.phase}:${Math.round(s.position[0] * 10)}:${Math.round(s.position[2] * 10)}:${s.carryingCount}:${s.pickNonce}`;
-      if (key === lastKey) return;
-      lastKey = key;
-      void updateCarrierWorkerState(code, mode, s);
-    }, 120);
-
-    return () => window.clearInterval(timer);
-  }, [room?.code, room?.mode, room?.closed, isHostOrSolo]);
-
-  // Lemon Carrier Worker callbacks: raw lemon transfer ONLY (strictly NO cutting, NO squeezing, NO balance changes)
-  const handleCarrierPickup = useCallback(
-    (requestedCount: number): number => {
-      if (roundEnded) return 0;
-      const currentPile = lemonPileRef.current;
-      if (currentPile <= 0) return 0;
-      const taken = Math.min(requestedCount, currentPile);
-      const nextPile = Math.max(0, currentPile - taken);
-      lemonPileRef.current = nextPile;
-      setLemonPileCount(nextPile);
-      setPickBurstCount(taken);
-      setPickBurstNonce((n) => n + 1);
-      syncIfInRoom({ lemonPileCount: nextPile });
-      return taken;
-    },
-    [roundEnded, syncIfInRoom]
-  );
-
-  const handleCarrierPlace = useCallback(
-    (carriedCount: number) => {
-      if (carriedCount <= 0 || roundEnded) return;
-      // Place raw whole lemons at kiosk cutting board only — never cut, never squeeze, never touch balance
-      setPrep((prev) => ({
-        ...prev,
-        boardWholeLemons: prev.boardWholeLemons + carriedCount,
-      }));
-      playGameSound("pick", muted);
-      pushToast(`🚶 عامل النقل وضع ${carriedCount} ليمونات خام عند الكشك`, "lemon");
-    },
-    [roundEnded, muted, pushToast]
-  );
-
-  const handleToggleCarrier = useCallback(() => {
-    setCarrierEnabled((prev) => {
-      const next = !prev;
-      carrierSyncRef.current.enabled = next;
-      syncIfInRoom({ carrierEnabled: next });
-      pushToast(
-        next
-          ? "🚶 تم تشغيل عامل نقل الليمون (نقل خام من الجبل للكشك فقط)"
-          : "⏸️ تم إيقاف عامل نقل الليمون",
-        "info"
-      );
-      return next;
-    });
-  }, [pushToast, syncIfInRoom]);
-
-  useEffect(() => {
-    if (roundEnded || !isHostOrSolo) return;
-    const hasPrep = ownedUpgrades.includes("worker_prep");
-    const hasCashier = ownedUpgrades.includes("worker_cashier");
-    const hasManager = ownedUpgrades.includes("worker_manager");
-    if (!hasPrep && !hasCashier) return;
-
-    const timer = window.setInterval(() => {
-      const currentPile = lemonPileRef.current;
-
-      // 1. Prep worker squeezes real lemons from the mountain into juice
-      if (hasPrep && currentPile > 0) {
-        const actualUsed = Math.min(currentPile, 1);
-        if (actualUsed > 0) {
-          const nextPile = Math.max(0, currentPile - actualUsed);
-          lemonPileRef.current = nextPile;
-          setLemonPileCount(nextPile);
-          syncIfInRoom({ lemonPileCount: nextPile });
-          const mlAdded = Math.round(
-            actualUsed * juicePerLemonMl * (hasManager ? 1.25 : 1)
-          );
-          setPrep((prev) => ({
-            ...prev,
-            pitcherJuiceMl: Math.min(maxPitcherMl, prev.pitcherJuiceMl + mlAdded),
-          }));
-        }
-      }
-
-      // 2. Cashier ONLY sells to an actual arrived waiting customer when real juice & requested add-on stock exist!
-      if (hasCashier && prepRef.current.pitcherJuiceMl >= CUP_JUICE_COST_ML) {
-        const currStock = addonStockRef.current;
-        const waitingCustomer = customersRef.current.find(
-          (c) =>
-            c.status === "waiting" &&
-            c.arrived &&
-            !servedCustomerIdsRef.current.has(c.id) &&
-            c.requestedAddons.every((a) => (currStock[a] ?? 0) >= 1)
-        );
-        if (waitingCustomer) {
-          servedCustomerIdsRef.current.add(waitingCustomer.id);
-          const nextStock: AddonStockMap = { ...currStock };
-          for (const a of waitingCustomer.requestedAddons) {
-            nextStock[a] = Math.max(0, (nextStock[a] ?? 0) - 1);
-          }
-          addonStockRef.current = nextStock;
-          setAddonStock(nextStock);
-
-          const addonsBonus = getAddonsOrderBonusPrice(
-            waitingCustomer.requestedAddons,
-            activeBranchId
-          );
-          const earned = Math.round(
-            (cupSellPrice + addonsBonus) * (hasManager ? 1.25 : 1)
-          );
-          const txId = `cashier-sale-${waitingCustomer.id}`;
-
-          setPrep((prev) => ({
-            ...prev,
-            pitcherJuiceMl: Math.max(0, prev.pitcherJuiceMl - CUP_JUICE_COST_ML),
-          }));
-          setCustomers((prev) => prev.filter((c) => c.id !== waitingCustomer.id));
-          setServedNonce((n) => n + 1);
-
-          if (
-            commitEconomyTransaction({
-              transactionId: txId,
-              balanceDelta: earned,
-              cupsServedDelta: 1,
-              addonStock: nextStock,
-            })
-          ) {
-            pushToast(`💵 الكاشير سلّم طلباً مطابقاً إلى ${waitingCustomer.name} (+${earned} ريال)`, "gold");
-            playGameSound("coin", muted);
-          }
-        }
-      }
-    }, 6500);
-
-    return () => window.clearInterval(timer);
-  }, [
-    isHostOrSolo,
-    ownedUpgrades,
-    activeBranchId,
-    juicePerLemonMl,
-    maxPitcherMl,
-    cupSellPrice,
-    muted,
-    pushToast,
-    syncIfInRoom,
-    commitEconomyTransaction,
-    roundEnded,
-  ]);
+  // Rotate held machine before free placement (+45 deg step)
+  const handleRotatePlacement = useCallback(() => {
+    if (!equippedGearId) return;
+    placementRotationRef.current =
+      (placementRotationRef.current + Math.PI / 4) % (Math.PI * 2);
+    playGameSound("pick", muted);
+  }, [equippedGearId, muted]);
 
   // Toggle a custom juice add-on onto the currently held lemonade cup (Keys 1-4 or HUD pill tap)
   const handleToggleCupAddon = useCallback(
@@ -1464,6 +1287,7 @@ export function KoshkLemonGame() {
             ...entry,
             owned: true,
             placedOnTable: true,
+            placed: true,
             location: "table",
             heldByPlayerId: null,
           },
@@ -1733,7 +1557,9 @@ export function KoshkLemonGame() {
         const gearId = aimHit.gearItemId;
         if (!gearId) return null;
         const entry = purchasedGear[gearId];
-        if (!entry || entry.location !== "table") return null;
+        if (!entry || (entry.location !== "table" && entry.location !== "world")) {
+          return null;
+        }
         const item = getShopItem(gearId);
         const canPick = heldItem.type === "none" && !equippedGearId;
         return {
@@ -1741,8 +1567,8 @@ export function KoshkLemonGame() {
           gearItemId: gearId,
           label: `حمل ${item.name} ${item.icon}`,
           sublabel: canPick
-            ? "غرض مشترى على طاولة الأغراض — اضغط E للحمل"
-            : "أفرغ يدك أولاً قبل حمل غرض آخر من الطاولة",
+            ? "اضغط E للحمل ثم ضعه في أي مكان (R للتدوير)"
+            : "أفرغ يدك أولاً قبل حمل غرض آخر",
           canInteract: canPick,
         };
       }
@@ -1794,9 +1620,51 @@ export function KoshkLemonGame() {
       workshopOpen ||
       roomModalOpen ||
       endModalOpen ||
-      roundEnded ||
-      !interactTarget
+      roundEnded
     ) {
+      return;
+    }
+
+    // Free Placement anywhere in the world when holding a purchased machine (unless aiming specifically at gear_table to return it)
+    if (
+      equippedGearId &&
+      heldItem.type === "none" &&
+      interactTarget?.station !== "gear_table"
+    ) {
+      const preview = placementPreviewRef.current;
+      if (!preview.active || !preview.valid) {
+        playGameSound("error", muted);
+        pushToast(
+          preview.reason ?? "موقع غير صالح للوضع — ابتعد عن العوائق أو الطريق",
+          "warn"
+        );
+        return;
+      }
+      const entry = purchasedGear[equippedGearId];
+      if (!entry) return;
+      const item = getShopItem(equippedGearId);
+      const nextGear: PurchasedGearMap = {
+        ...purchasedGear,
+        [equippedGearId]: {
+          ...entry,
+          owned: true,
+          placedOnTable: false,
+          placed: true,
+          location: "world",
+          position: [preview.x, 0, preview.z],
+          rotation: Math.round(preview.rotationY * 1000) / 1000,
+          heldByPlayerId: null,
+        },
+      };
+      setPurchasedGear(nextGear);
+      setPickAnimNonce((n) => n + 1);
+      syncIfInRoom({ purchasedGear: nextGear });
+      playGameSound("drop", muted);
+      pushToast(`✅ تم تثبيت ${item.name} في الموقع!`, "gold");
+      return;
+    }
+
+    if (!interactTarget) {
       return;
     }
 
@@ -2039,15 +1907,17 @@ export function KoshkLemonGame() {
         const gearId = interactTarget.gearItemId;
         if (!gearId) return;
         const entry = purchasedGear[gearId];
-        if (!entry || entry.location !== "table") return;
+        if (!entry || (entry.location !== "table" && entry.location !== "world")) return;
         const myId = getPlayerId();
         const item = getShopItem(gearId);
+        placementRotationRef.current = entry.rotation ?? 0;
         const nextGear: PurchasedGearMap = {
           ...purchasedGear,
           [gearId]: {
             ...entry,
             owned: true,
             placedOnTable: false,
+            placed: false,
             location: "held",
             heldByPlayerId: myId,
           },
@@ -2056,7 +1926,7 @@ export function KoshkLemonGame() {
         setPickAnimNonce((n) => n + 1);
         syncIfInRoom({ purchasedGear: nextGear });
         playGameSound("pick", muted);
-        pushToast(`${item.icon} حملت ${item.name} في يدك!`, "gold");
+        pushToast(`${item.icon} حملت ${item.name} — وجّه للموقع واضغط E للتثبيت (R للتدوير)`, "gold");
         break;
       }
 
@@ -2071,6 +1941,7 @@ export function KoshkLemonGame() {
             ...entry,
             owned: true,
             placedOnTable: true,
+            placed: true,
             location: "table",
             heldByPlayerId: null,
           },
@@ -2170,10 +2041,6 @@ export function KoshkLemonGame() {
         setAddonStock(nextStock);
       }
 
-      if (itemId === "worker_gatherer") {
-        setCarrierEnabled(true);
-        syncIfInRoom({ carrierEnabled: true });
-      }
       commitEconomyTransaction({
         transactionId: `buy-${itemId}-${Date.now()}`,
         balanceDelta: -item.price,
@@ -2183,7 +2050,7 @@ export function KoshkLemonGame() {
       });
 
       playGameSound("buy", muted);
-      pushToast(`🎉 تم شراء ${item.name} — ظهر على طاولة الأغراض!`, "gold");
+      pushToast(`🎉 تم شراء ${item.name} — احمله من الطاولة وضعه في أي مكان!`, "gold");
     },
     [
       balance,
@@ -2191,7 +2058,6 @@ export function KoshkLemonGame() {
       purchasedGear,
       muted,
       pushToast,
-      syncIfInRoom,
       commitEconomyTransaction,
     ]
   );
@@ -2310,34 +2176,6 @@ export function KoshkLemonGame() {
     [branches, balance, muted, pushToast, commitEconomyTransaction]
   );
 
-  const handleHireBranchWorker = useCallback(
-    (branchId: BranchId) => {
-      const def = getBranchDef(branchId);
-      const curr = branches[branchId];
-      if (!curr.unlocked || curr.hasWorker) return;
-      if (balance < def.workerCost) {
-        playGameSound("error", muted);
-        pushToast(`ينقصك ${def.workerCost - balance} ريال لتعيين عامل`, "warn");
-        return;
-      }
-
-      const nextBranches: BranchesMap = {
-        ...branches,
-        [branchId]: { ...curr, hasWorker: true },
-      };
-      setBranches(nextBranches);
-      commitEconomyTransaction({
-        transactionId: `branch-worker-${branchId}-${Date.now()}`,
-        balanceDelta: -def.workerCost,
-        branches: nextBranches,
-      });
-
-      playGameSound("buy", muted);
-      pushToast(`🧑‍🍳 تم تعيين عامل في ${def.name}!`, "gold");
-    },
-    [branches, balance, muted, pushToast, commitEconomyTransaction]
-  );
-
   // Reset local progress back to fresh 0 SAR start
   const handleResetSave = useCallback(() => {
     clearLocalSave();
@@ -2353,7 +2191,6 @@ export function KoshkLemonGame() {
     setAddonStock(freshStock);
     addonStockRef.current = freshStock;
     setKioskLevel(1);
-    setCarrierEnabled(false);
     setTimeOfDay("day");
     setActiveBranchId(DEFAULT_ACTIVE_BRANCH_ID);
     setBranches(freshBranches);
@@ -2378,7 +2215,6 @@ export function KoshkLemonGame() {
       ownedUpgrades: [],
       purchasedGear: {},
       kioskLevel: 1,
-      carrierEnabled: false,
       timeOfDay: "day",
       addonStock: freshStock,
       activeBranchId: DEFAULT_ACTIVE_BRANCH_ID,
@@ -2399,7 +2235,6 @@ export function KoshkLemonGame() {
       purchasedGear,
       kioskLevel,
       activeBranchId,
-      carrierEnabled,
       timeOfDay,
       addonStock,
       branches,
@@ -2438,7 +2273,6 @@ export function KoshkLemonGame() {
     purchasedGear,
     kioskLevel,
     activeBranchId,
-    carrierEnabled,
     timeOfDay,
     addonStock,
     branches,
@@ -2483,7 +2317,6 @@ export function KoshkLemonGame() {
       setPurchasedGear(liveRoom.purchasedGear);
       setKioskLevel(liveRoom.kioskLevel);
       setActiveBranchId(liveRoom.activeBranchId);
-      setCarrierEnabled(Boolean(liveRoom.carrierEnabled));
       setTimeOfDay(liveRoom.timeOfDay);
       setAddonStock(liveRoom.addonStock);
       setBranches(liveRoom.branches);
@@ -2588,7 +2421,6 @@ export function KoshkLemonGame() {
     <main className="relative h-screen w-screen overflow-hidden bg-sky-400">
       <GameScene
         lemonPileCount={lemonPileCount}
-        lemonPileRef={lemonPileRef}
         pickBurstNonce={pickBurstNonce}
         pickBurstCount={pickBurstCount}
         prep={prep}
@@ -2602,12 +2434,6 @@ export function KoshkLemonGame() {
         seatingLevel={seatingLevel}
         timeOfDay={timeOfDay}
         branches={branches}
-        carrierEnabled={carrierEnabled}
-        roundEnded={roundEnded}
-        carrierIsAuthority={isHostOrSolo}
-        carrierSyncRef={carrierSyncRef}
-        onCarrierPickup={handleCarrierPickup}
-        onCarrierPlace={handleCarrierPlace}
         customers={customers}
         droppedItems={droppedItems}
         heldItem={heldItem}
@@ -2622,6 +2448,8 @@ export function KoshkLemonGame() {
         servedNonce={servedNonce}
         mobileInputRef={mobileInputRef}
         dropPosRef={dropPosRef}
+        placementPreviewRef={placementPreviewRef}
+        placementRotationRef={placementRotationRef}
         playerPoseRef={playerPoseRef}
         roomPlayers={room?.players ?? []}
         localPlayerId={localPlayerId}
@@ -2630,6 +2458,7 @@ export function KoshkLemonGame() {
         onAimChange={setAimHit}
         onTriggerInteract={handleTriggerInteract}
         onTriggerDrop={handleTriggerDrop}
+        onRotatePlacement={handleRotatePlacement}
         onCustomerArrived={handleCustomerArrived}
       />
 
@@ -2662,14 +2491,12 @@ export function KoshkLemonGame() {
         voiceStatus={voiceStatus}
         nearbyVoicePeers={nearbyVoicePeers}
         showMobileControls={showMobileControls}
-        carrierEnabled={carrierEnabled}
         moveIconScale={moveIconScale}
         pickIconScale={pickIconScale}
         roundEnded={roundEnded}
         toasts={toasts}
         mobileInputRef={mobileInputRef}
         onSelectBranch={handleSelectBranch}
-        onToggleCarrier={handleToggleCarrier}
         onToggleCupAddon={handleToggleCupAddon}
         onMoveIconScaleChange={handleMoveIconScaleChange}
         onPickIconScaleChange={handlePickIconScaleChange}
@@ -2700,6 +2527,7 @@ export function KoshkLemonGame() {
         onToggleMobileControls={() => setShowMobileControls((v) => !v)}
         onTriggerInteract={handleTriggerInteract}
         onTriggerDrop={handleTriggerDrop}
+        onRotatePlacement={handleRotatePlacement}
       />
 
       <ShopModal
@@ -2718,7 +2546,6 @@ export function KoshkLemonGame() {
         onUpgradeKiosk={handleUpgradeKiosk}
         onUnlockBranch={handleUnlockBranch}
         onUpgradeBranch={handleUpgradeBranch}
-        onHireBranchWorker={handleHireBranchWorker}
         onResetSave={handleResetSave}
         onOpenWorkshop={() => {
           setShopOpen(false);

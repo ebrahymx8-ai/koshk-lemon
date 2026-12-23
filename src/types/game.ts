@@ -2,7 +2,6 @@ export type ShopCategory =
   | "gathering"
   | "prep"
   | "addons"
-  | "staff"
   | "marketing";
 
 export type ShopItemId =
@@ -35,11 +34,6 @@ export type ShopItemId =
   | "addon_mint"
   | "addon_honey"
   | "addon_luxury_bottles"
-  // Staff
-  | "worker_gatherer"
-  | "worker_prep"
-  | "worker_cashier"
-  | "worker_manager"
   // Marketing
   | "neon_sign"
   | "loudspeaker"
@@ -146,7 +140,10 @@ export interface PurchasedGearState {
   itemId: ShopItemId;
   owned: boolean;
   placedOnTable: boolean;
-  location: "table" | "held";
+  placed: boolean;
+  location: "table" | "world" | "held";
+  position?: [number, number, number];
+  rotation?: number;
   heldByPlayerId: string | null;
   slotIndex: number;
 }
@@ -219,23 +216,6 @@ export interface VoiceSignalMessage {
   createdAt: number;
 }
 
-export type CarrierWorkerPhase =
-  | "idle"
-  | "to_mountain"
-  | "carrying"
-  | "to_kiosk"
-  | "placing";
-
-export interface CarrierWorkerSyncPayload {
-  enabled: boolean;
-  phase: CarrierWorkerPhase;
-  position: [number, number, number];
-  rotationY: number;
-  carryingCount: number;
-  pickNonce: number;
-  updatedAt: number;
-}
-
 export interface RoomState {
   code: string;
   mode: "firebase" | "local";
@@ -245,7 +225,6 @@ export interface RoomState {
   kickedPlayerIds?: string[];
   processedTxIds?: string[];
   activeBranchId: BranchId;
-  carrierEnabled?: boolean;
   timeOfDay: DayPhase;
   tableLightingOwned: boolean;
   seatingOwned: boolean;

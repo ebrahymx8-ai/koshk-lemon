@@ -52,6 +52,7 @@ const GEAR_GEO = {
   barrelBody: new THREE.CylinderGeometry(0.135, 0.125, 0.28, 14),
   barrelBand: new THREE.TorusGeometry(0.134, 0.012, 6, 16),
   pipeLong: new THREE.CylinderGeometry(0.032, 0.032, 0.34, 10),
+  pipeLeg: new THREE.CylinderGeometry(0.016, 0.02, 0.16, 8),
   pipeElbow: new THREE.SphereGeometry(0.04, 10, 8),
   valveWheel: new THREE.TorusGeometry(0.045, 0.01, 6, 12),
 };
@@ -172,8 +173,8 @@ export function GearItemMesh({
       )}
 
       {itemId === "lever_press" && (
-        <group position={[0, 0.02, 0]}>
-          <mesh position={[0, 0.02, 0]} geometry={GEAR_GEO.pressBasePlate} material={GEAR_MAT.darkWheel} castShadow />
+        <group position={[0, 0, 0]}>
+          <mesh position={[0, 0.0225, 0]} geometry={GEAR_GEO.pressBasePlate} material={GEAR_MAT.darkWheel} castShadow />
           <mesh position={[0, 0.2, -0.09]} geometry={GEAR_GEO.pressColumn} material={GEAR_MAT.steel} castShadow />
           {/* Translucent juice cylinder with dynamic level */}
           <mesh position={[0, 0.15, 0.03]} geometry={GEAR_GEO.clearCylinder} material={GEAR_MAT.ice} />
@@ -193,8 +194,8 @@ export function GearItemMesh({
       )}
 
       {itemId === "chopping_lever" && (
-        <group position={[0, 0.02, 0]}>
-          <mesh position={[0, 0.02, 0]} geometry={GEAR_GEO.pressBasePlate} material={GEAR_MAT.emerald} castShadow />
+        <group position={[0, 0, 0]}>
+          <mesh position={[0, 0.0225, 0]} geometry={GEAR_GEO.pressBasePlate} material={GEAR_MAT.emerald} castShadow />
           <mesh position={[-0.12, 0.2, 0]} geometry={GEAR_GEO.pressColumn} material={GEAR_MAT.steel} castShadow />
           <mesh position={[0.12, 0.2, 0]} geometry={GEAR_GEO.pressColumn} material={GEAR_MAT.steel} castShadow />
           {/* Multi-point chopping & pressing grid head */}
@@ -208,7 +209,7 @@ export function GearItemMesh({
       )}
 
       {itemId === "twin_press" && (
-        <group position={[0, 0.02, 0]}>
+        <group position={[0, 0, 0]}>
           <mesh position={[0, 0.06, 0]} geometry={GEAR_GEO.twinHousing} material={GEAR_MAT.blue} castShadow />
           {/* Twin translucent juice tubes */}
           <mesh position={[-0.095, 0.2, 0.03]} geometry={GEAR_GEO.clearCylinder} material={GEAR_MAT.ice} />
@@ -229,7 +230,7 @@ export function GearItemMesh({
 
       {/* === 3 PAID CAPACITY & DISTRIBUTION ACCESSORIES === */}
       {itemId === "lemonade_pail" && (
-        <group position={[0, 0.1, 0]}>
+        <group position={[0, 0.09, 0]}>
           <mesh geometry={GEAR_GEO.basketBody} material={GEAR_MAT.gold} castShadow />
           <mesh
             position={[0, 0.09, 0]}
@@ -243,7 +244,7 @@ export function GearItemMesh({
       )}
 
       {itemId === "barrel_cart" && (
-        <group position={[0, 0.14, 0]}>
+        <group position={[0, 0.148, 0]}>
           <mesh rotation={[0, 0, Math.PI / 2]} geometry={GEAR_GEO.barrelBody} material={GEAR_MAT.wicker} castShadow />
           <mesh position={[-0.08, 0, 0]} rotation={[0, Math.PI / 2, 0]} geometry={GEAR_GEO.barrelBand} material={GEAR_MAT.darkWheel} />
           <mesh position={[0.08, 0, 0]} rotation={[0, Math.PI / 2, 0]} geometry={GEAR_GEO.barrelBand} material={GEAR_MAT.darkWheel} />
@@ -255,11 +256,14 @@ export function GearItemMesh({
       )}
 
       {itemId === "gravity_pipe" && (
-        <group position={[0, 0.14, 0]}>
+        <group position={[0, 0.16, 0]}>
           <mesh rotation={[0, 0, Math.PI / 2]} geometry={GEAR_GEO.pipeLong} material={GEAR_MAT.ice} castShadow />
           <mesh rotation={[0, 0, Math.PI / 2]} scale={[0.55, 0.95, 0.55]} geometry={GEAR_GEO.pipeLong} material={GEAR_MAT.juiceGlow} />
           <mesh position={[-0.16, 0, 0]} geometry={GEAR_GEO.pipeElbow} material={GEAR_MAT.cyan} />
           <mesh position={[0.16, 0, 0]} geometry={GEAR_GEO.pipeElbow} material={GEAR_MAT.cyan} />
+          {/* Sturdy support legs touching ground y = 0 cleanly */}
+          <mesh position={[-0.14, -0.08, 0]} geometry={GEAR_GEO.pipeLeg} material={GEAR_MAT.steel} castShadow />
+          <mesh position={[0.14, -0.08, 0]} geometry={GEAR_GEO.pipeLeg} material={GEAR_MAT.steel} castShadow />
           <group ref={animPartARef} position={[0, 0.08, 0]}>
             <mesh geometry={GEAR_GEO.valveWheel} material={GEAR_MAT.red} />
           </group>
@@ -405,28 +409,6 @@ export function GearItemMesh({
         <group position={[0, 0.11, 0]}>
           <mesh geometry={GEAR_GEO.bottleBody} material={GEAR_MAT.purple} castShadow />
           <mesh position={[0, 0.14, 0]} geometry={GEAR_GEO.bottleNeck} material={GEAR_MAT.gold} />
-        </group>
-      )}
-
-      {(itemId === "worker_gatherer" ||
-        itemId === "worker_prep" ||
-        itemId === "worker_cashier" ||
-        itemId === "worker_manager") && (
-        <group position={[0, 0.06, 0]}>
-          <mesh
-            geometry={GEAR_GEO.capCrown}
-            material={
-              itemId === "worker_gatherer"
-                ? GEAR_MAT.terracotta
-                : itemId === "worker_prep"
-                  ? GEAR_MAT.emerald
-                  : itemId === "worker_cashier"
-                    ? GEAR_MAT.rose
-                    : GEAR_MAT.blue
-            }
-            castShadow
-          />
-          <mesh position={[0, -0.02, 0.08]} geometry={GEAR_GEO.capBrim} material={GEAR_MAT.white} />
         </group>
       )}
 
