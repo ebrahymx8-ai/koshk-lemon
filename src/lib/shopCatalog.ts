@@ -417,7 +417,7 @@ export function getCarryLimit(owned: ShopItemId[], kioskLevel = 1): number {
 }
 
 export function getPlayerMoveSpeed(owned: ShopItemId[]): number {
-  return owned.includes("transport_cart") ? 6.4 : 5.4;
+  return owned.includes("transport_cart") ? 9.2 : 7.6;
 }
 
 export function getChopsRequired(owned: ShopItemId[]): number {

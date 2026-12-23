@@ -27,8 +27,17 @@ const LOCAL_STORAGE_PREFIX = "koshk-lemon-room:";
 const LOCAL_SAVE_KEY = "koshk-lemon-local-save-v3";
 const LEGACY_LOCAL_SAVE_KEY = "koshk-lemon-local-save-v2";
 const BROADCAST_CHANNEL_NAME = "koshk-lemon-rooms-v1";
+const PRESENCE_CHANNEL_NAME = "koshk-lemon-presence-v1";
 const VOICE_SIGNAL_CHANNEL_NAME = "koshk-lemon-voice-signals-v1";
 const PLAYER_COLORS = ["#ef4444", "#3b82f6", "#10b981"];
+
+export interface PlayerPresencePayload {
+  playerId: string;
+  position: [number, number, number];
+  rotationY: number;
+  micMuted: boolean;
+  updatedAt: number;
+}
 
 export function generateRoomCode(): string {
   return String(Math.floor(1000 + Math.random() * 9000));
@@ -466,57 +475,92 @@ export async function updatePlayerPresence(
   rotationY: number,
   micMuted: boolean
 ): Promise<void> {
-  const roundedPos: [number, number, number] = [
-    Math.round(position[0] * 100) / 100,
-    Math.round(position[1] * 100) / 100,
-    Math.round(position[2] * 100) / 100,
-  ];
-  const roundedRot = Math.round(rotationY * 100) / 100;
-  const now = Date.now();
+  const payload: PlayerPresencePayload = {
+    playerId,
+    position: [
+      Math.round(position[0] * 100) / 100,
+      Math.round(position[1] * 100) / 100,
+      Math.round(position[2] * 100) / 100,
+    ],
+    rotationY: Math.round(rotationY * 100) / 100,
+    micMuted,
+    updatedAt: Date.now(),
+  };
 
   if (mode === "firebase") {
     const db = getFirebaseDb();
     if (db) {
       try {
-        const ref = doc(db, "rooms", code);
-        await runTransaction(db, async (tx) => {
-          const snap = await tx.get(ref);
-          if (!snap.exists()) return;
-          const current = normalizeRoom(snap.data() as RoomState);
-          const players = current.players.map((p) =>
-            p.id === playerId
-              ? {
-                  ...p,
-                  position: roundedPos,
-                  rotationY: roundedRot,
-                  micMuted,
-                  lastSeen: now,
-                }
-              : p
-          );
-          tx.set(ref, { ...current, players, updatedAt: now });
-        });
+        // Lightweight per-player presence doc: avoids full-room transaction lock & economy re-renders
+        const ref = doc(db, "rooms", code, "presence", playerId);
+        await setDoc(ref, payload);
         return;
       } catch {
-        // Ignore transient network errors for position ticks
+        // Ignore transient network errors for throttled presence ticks
       }
     }
   }
 
-  const localRoom = readLocalRoom(code);
-  if (!localRoom) return;
-  const players = localRoom.players.map((p) =>
-    p.id === playerId
-      ? {
-          ...p,
-          position: roundedPos,
-          rotationY: roundedRot,
-          micMuted,
-          lastSeen: now,
+  if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+    try {
+      const channel = new BroadcastChannel(PRESENCE_CHANNEL_NAME);
+      channel.postMessage({ type: "presence-update", code, payload });
+      channel.close();
+    } catch {
+      // Ignore BroadcastChannel errors
+    }
+  }
+}
+
+export function subscribeRoomPresence(
+  code: string,
+  mode: "firebase" | "local",
+  localPlayerId: string,
+  onPresence: (payload: PlayerPresencePayload) => void
+): () => void {
+  const handle = (payload: PlayerPresencePayload) => {
+    if (!payload || !payload.playerId || payload.playerId === localPlayerId) {
+      return;
+    }
+    onPresence(payload);
+  };
+
+  if (mode === "firebase") {
+    const db = getFirebaseDb();
+    if (db) {
+      const col = collection(db, "rooms", code, "presence");
+      const unsub: Unsubscribe = onSnapshot(
+        col,
+        (snapshot) => {
+          snapshot.docChanges().forEach((change) => {
+            if (change.type === "added" || change.type === "modified") {
+              handle(change.doc.data() as PlayerPresencePayload);
+            }
+          });
+        },
+        () => {
+          // Ignore transient listener errors
         }
-      : p
-  );
-  writeLocalRoom({ ...localRoom, players, updatedAt: now });
+      );
+      return unsub;
+    }
+  }
+
+  let channel: BroadcastChannel | null = null;
+  if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+    channel = new BroadcastChannel(PRESENCE_CHANNEL_NAME);
+    channel.onmessage = (evt: MessageEvent) => {
+      if (evt.data?.type === "presence-update" && evt.data?.code === code) {
+        handle(evt.data.payload as PlayerPresencePayload);
+      }
+    };
+  }
+
+  return () => {
+    if (channel) {
+      channel.close();
+    }
+  };
 }
 
 export async function sendVoiceSignal(

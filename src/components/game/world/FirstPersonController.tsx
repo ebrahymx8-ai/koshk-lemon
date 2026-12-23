@@ -45,12 +45,21 @@ interface FirstPersonControllerProps {
 }
 
 const PLAYER_RADIUS = 0.42;
+const SPRINT_MULTIPLIER = 1.32;
+const ACCEL_RATE = 18;
+const DECEL_RATE = 16;
 
-function resolveCollisions(nextX: number, nextZ: number): [number, number] {
+interface Vec2Out {
+  x: number;
+  z: number;
+}
+
+function resolveCollisionsInPlace(nextX: number, nextZ: number, out: Vec2Out): void {
   let x = Math.max(WORLD_BOUNDS.minX, Math.min(WORLD_BOUNDS.maxX, nextX));
   let z = Math.max(WORLD_BOUNDS.minZ, Math.min(WORLD_BOUNDS.maxZ, nextZ));
 
-  for (const box of WORLD_OBSTACLES) {
+  for (let i = 0; i < WORLD_OBSTACLES.length; i++) {
+    const box = WORLD_OBSTACLES[i];
     const minX = box.minX - PLAYER_RADIUS;
     const maxX = box.maxX + PLAYER_RADIUS;
     const minZ = box.minZ - PLAYER_RADIUS;
@@ -68,8 +77,59 @@ function resolveCollisions(nextX: number, nextZ: number): [number, number] {
       else z = maxZ;
     }
   }
-  return [x, z];
+  out.x = x;
+  out.z = z;
 }
+
+const STATIC_STATIONS: ReadonlyArray<{
+  hit: RawAimHit;
+  x: number;
+  y: number;
+  z: number;
+  maxDist: number;
+  minDot: number;
+}> = [
+  {
+    hit: { station: "lemon_pile" },
+    x: STATION_POSITIONS.lemonPile.x,
+    y: STATION_POSITIONS.lemonPile.y,
+    z: STATION_POSITIONS.lemonPile.z,
+    maxDist: 5.5,
+    minDot: 0.78,
+  },
+  {
+    hit: { station: "cutting_board" },
+    x: STATION_POSITIONS.cuttingBoard.x,
+    y: STATION_POSITIONS.cuttingBoard.y,
+    z: STATION_POSITIONS.cuttingBoard.z,
+    maxDist: 3.5,
+    minDot: 0.88,
+  },
+  {
+    hit: { station: "juicer" },
+    x: STATION_POSITIONS.juicer.x,
+    y: STATION_POSITIONS.juicer.y,
+    z: STATION_POSITIONS.juicer.z,
+    maxDist: 3.5,
+    minDot: 0.88,
+  },
+  {
+    hit: { station: "cups_station" },
+    x: STATION_POSITIONS.cupsStation.x,
+    y: STATION_POSITIONS.cupsStation.y,
+    z: STATION_POSITIONS.cupsStation.z,
+    maxDist: 3.5,
+    minDot: 0.88,
+  },
+  {
+    hit: { station: "shop_corner" },
+    x: STATION_POSITIONS.shopCorner.x,
+    y: STATION_POSITIONS.shopCorner.y,
+    z: STATION_POSITIONS.shopCorner.z,
+    maxDist: 4.2,
+    minDot: 0.84,
+  },
+];
 
 export function FirstPersonController({
   uiModalOpen,
@@ -93,14 +153,16 @@ export function FirstPersonController({
   const walkBobRef = useRef<number>(0);
   const isLockedRef = useRef<boolean>(false);
 
-  // Scratch vectors to avoid per-frame allocations
+  // Scratch vectors & velocity state to avoid any per-frame allocations
   const forwardVec = useRef(new THREE.Vector3());
   const rightVec = useRef(new THREE.Vector3());
-  const moveVec = useRef(new THREE.Vector3());
+  const wishDir = useRef(new THREE.Vector3());
   const camDir = useRef(new THREE.Vector3());
   const toTarget = useRef(new THREE.Vector3());
   const upVec = useRef(new THREE.Vector3(0, 1, 0));
   const eulerRef = useRef(new THREE.Euler(0, 0, 0, "YXZ"));
+  const velocityRef = useRef<{ x: number; z: number }>({ x: 0, z: 0 });
+  const collisionScratchRef = useRef<Vec2Out>({ x: 0, z: 0 });
 
   // Initial spawn position & orientation facing the counter, street, and mountains (+Z)
   useEffect(() => {
@@ -158,24 +220,28 @@ export function FirstPersonController({
 
   useFrame((state, delta) => {
     const cam = state.camera;
-    const dt = Math.min(delta, 0.08);
+    // Strict clamped delta for deterministic, immediate client-side movement
+    const dt = Math.min(delta, 0.05);
 
-    // Apply mobile touch look deltas when present
+    // Apply mobile touch look deltas immediately
     const mobile = mobileInputRef.current;
     if (!uiModalOpen && (mobile.lookDeltaX !== 0 || mobile.lookDeltaY !== 0)) {
       eulerRef.current.setFromQuaternion(cam.quaternion, "YXZ");
-      eulerRef.current.y -= mobile.lookDeltaX * 0.0055;
+      eulerRef.current.y -= mobile.lookDeltaX * 0.0058;
       eulerRef.current.x = Math.max(
         -Math.PI / 2.4,
-        Math.min(Math.PI / 2.4, eulerRef.current.x - mobile.lookDeltaY * 0.0055)
+        Math.min(Math.PI / 2.4, eulerRef.current.x - mobile.lookDeltaY * 0.0058)
       );
       cam.quaternion.setFromEuler(eulerRef.current);
       mobile.lookDeltaX = 0;
       mobile.lookDeltaY = 0;
     }
 
-    // Movement (WASD / Arrows + Mobile buttons)
-    let isMoving = false;
+    // Client-side predicted movement (WASD / Arrows + Shift Sprint + Mobile Joystick)
+    const vel = velocityRef.current;
+    let targetVx = 0;
+    let targetVz = 0;
+
     if (!uiModalOpen) {
       const keys = keysRef.current;
       const f =
@@ -186,7 +252,9 @@ export function FirstPersonController({
         (keys.KeyA || keys.ArrowLeft || mobile.left ? 1 : 0);
 
       if (f !== 0 || s !== 0) {
-        isMoving = true;
+        const sprinting = Boolean(keys.ShiftLeft || keys.ShiftRight);
+        const speed = sprinting ? moveSpeed * SPRINT_MULTIPLIER : moveSpeed;
+
         cam.getWorldDirection(forwardVec.current);
         forwardVec.current.y = 0;
         if (forwardVec.current.lengthSq() > 0.0001) {
@@ -194,28 +262,50 @@ export function FirstPersonController({
         }
         rightVec.current.crossVectors(forwardVec.current, upVec.current).normalize();
 
-        moveVec.current
+        wishDir.current
           .set(0, 0, 0)
           .addScaledVector(forwardVec.current, f)
           .addScaledVector(rightVec.current, s);
-        if (moveVec.current.lengthSq() > 0.0001) {
-          moveVec.current.normalize().multiplyScalar(moveSpeed * dt);
+        if (wishDir.current.lengthSq() > 0.0001) {
+          wishDir.current.normalize();
+          targetVx = wishDir.current.x * speed;
+          targetVz = wishDir.current.z * speed;
         }
-
-        const [rx, rz] = resolveCollisions(
-          cam.position.x + moveVec.current.x,
-          cam.position.z + moveVec.current.z
-        );
-        cam.position.set(rx, cam.position.y, rz);
       }
+    }
+
+    // Smooth snappy acceleration / deceleration (instant response, no sluggishness)
+    const hasInput = targetVx !== 0 || targetVz !== 0;
+    const blend = 1 - Math.exp(-(hasInput ? ACCEL_RATE : DECEL_RATE) * dt);
+    vel.x += (targetVx - vel.x) * blend;
+    vel.z += (targetVz - vel.z) * blend;
+
+    if (!hasInput && Math.abs(vel.x) < 0.04 && Math.abs(vel.z) < 0.04) {
+      vel.x = 0;
+      vel.z = 0;
+    }
+
+    const speedSq = vel.x * vel.x + vel.z * vel.z;
+    const isMoving = speedSq > 0.05;
+
+    if (speedSq > 0.0001) {
+      const col = collisionScratchRef.current;
+      resolveCollisionsInPlace(
+        cam.position.x + vel.x * dt,
+        cam.position.z + vel.z * dt,
+        col
+      );
+      cam.position.set(col.x, cam.position.y, col.z);
     }
 
     // Subtle footsteps head-bob
     if (isMoving) {
-      walkBobRef.current += dt * 10;
+      walkBobRef.current += dt * (Math.sqrt(speedSq) * 1.45);
       cam.position.setY(PLAYER_SPAWN.y + Math.sin(walkBobRef.current) * 0.032);
     } else {
-      cam.position.setY(THREE.MathUtils.lerp(cam.position.y, PLAYER_SPAWN.y, dt * 8));
+      cam.position.setY(
+        THREE.MathUtils.lerp(cam.position.y, PLAYER_SPAWN.y, Math.min(1, dt * 10))
+      );
     }
 
     // Position the first-person held item in bottom-right of camera view
@@ -229,115 +319,116 @@ export function FirstPersonController({
       heldGroupRef.current.translateZ(-0.62);
     }
 
-    // Crosshair target detection (ray-angle + proximity)
+    // Publish live 3D player position & yaw locally (never overwritten by Firestore!)
     cam.getWorldDirection(camDir.current);
-
-    // Publish live 3D player position & yaw for proximity voice chat and presence sync
-    playerPoseRef.current.position[0] = cam.position.x;
-    playerPoseRef.current.position[1] = cam.position.y;
-    playerPoseRef.current.position[2] = cam.position.z;
+    const posePos = playerPoseRef.current.position;
+    posePos[0] = cam.position.x;
+    posePos[1] = cam.position.y;
+    posePos[2] = cam.position.z;
     playerPoseRef.current.rotationY = Math.atan2(camDir.current.x, camDir.current.z);
 
-    // Track ground drop coordinate ~1.15m directly in front of player for Q/G or mobile Drop
+    // Track ground drop coordinate ~1.15m directly in front of player (zero allocation)
     forwardVec.current.set(camDir.current.x, 0, camDir.current.z);
     if (forwardVec.current.lengthSq() > 0.0001) {
       forwardVec.current.normalize();
     } else {
       forwardVec.current.set(0, 0, 1);
     }
-    const [dropX, dropZ] = resolveCollisions(
+    const dropCol = collisionScratchRef.current;
+    resolveCollisionsInPlace(
       cam.position.x + forwardVec.current.x * 1.15,
-      cam.position.z + forwardVec.current.z * 1.15
+      cam.position.z + forwardVec.current.z * 1.15,
+      dropCol
     );
-    dropPosRef.current = [dropX, 0.14, dropZ];
+    dropPosRef.current[0] = dropCol.x;
+    dropPosRef.current[1] = 0.14;
+    dropPosRef.current[2] = dropCol.z;
 
-    type Candidate = {
-      hit: RawAimHit;
-      pos: { x: number; y: number; z: number };
-      maxDist: number;
-      minDot: number;
-    };
-
-    const candidates: Candidate[] = [
-      {
-        hit: { station: "lemon_pile" },
-        pos: STATION_POSITIONS.lemonPile,
-        maxDist: 5.5,
-        minDot: 0.78,
-      },
-      {
-        hit: { station: "cutting_board" },
-        pos: STATION_POSITIONS.cuttingBoard,
-        maxDist: 3.5,
-        minDot: 0.88,
-      },
-      {
-        hit: { station: "juicer" },
-        pos: STATION_POSITIONS.juicer,
-        maxDist: 3.5,
-        minDot: 0.88,
-      },
-      {
-        hit: { station: "cups_station" },
-        pos: STATION_POSITIONS.cupsStation,
-        maxDist: 3.5,
-        minDot: 0.88,
-      },
-      {
-        hit: { station: "shop_corner" },
-        pos: STATION_POSITIONS.shopCorner,
-        maxDist: 4.2,
-        minDot: 0.84,
-      },
-    ];
-
-    for (const c of customers) {
-      if (c.status !== "waiting") continue;
-      const slot = CUSTOMER_SLOTS[c.slotIndex] ?? CUSTOMER_SLOTS[1];
-      candidates.push({
-        hit: { station: "customer", customerId: c.id },
-        pos: { x: slot.x, y: 1.35, z: slot.z },
-        maxDist: 4.5,
-        minDot: 0.86,
-      });
-    }
-
-    for (const item of droppedItems) {
-      candidates.push({
-        hit: { station: "dropped_item", droppedItemId: item.id },
-        pos: { x: item.position[0], y: 0.22, z: item.position[2] },
-        maxDist: 3.6,
-        minDot: 0.84,
-      });
-    }
-
-    let bestHit: RawAimHit | null = null;
+    // Zero-allocation crosshair target evaluation
     let bestScore = -Infinity;
+    let bestStation: StationId | null = null;
+    let bestCustomerId: string | undefined;
+    let bestDroppedId: string | undefined;
 
-    for (const cand of candidates) {
+    for (let i = 0; i < STATIC_STATIONS.length; i++) {
+      const st = STATIC_STATIONS[i];
       toTarget.current.set(
-        cand.pos.x - cam.position.x,
-        cand.pos.y - cam.position.y,
-        cand.pos.z - cam.position.z
+        st.x - cam.position.x,
+        st.y - cam.position.y,
+        st.z - cam.position.z
       );
       const dist = toTarget.current.length();
-      if (dist > cand.maxDist || dist < 0.1) continue;
+      if (dist > st.maxDist || dist < 0.1) continue;
       toTarget.current.divideScalar(dist);
       const dot = camDir.current.dot(toTarget.current);
-      if (dot < cand.minDot) continue;
+      if (dot < st.minDot) continue;
       const score = dot * 3 - dist * 0.25;
       if (score > bestScore) {
         bestScore = score;
-        bestHit = cand.hit;
+        bestStation = st.hit.station;
+        bestCustomerId = undefined;
+        bestDroppedId = undefined;
       }
     }
 
-    const hitKey = bestHit
-      ? `${bestHit.station}:${bestHit.customerId ?? ""}:${bestHit.droppedItemId ?? ""}`
+    for (let i = 0; i < customers.length; i++) {
+      const c = customers[i];
+      if (c.status !== "waiting") continue;
+      const slot = CUSTOMER_SLOTS[c.slotIndex] ?? CUSTOMER_SLOTS[1];
+      toTarget.current.set(
+        slot.x - cam.position.x,
+        1.35 - cam.position.y,
+        slot.z - cam.position.z
+      );
+      const dist = toTarget.current.length();
+      if (dist > 4.5 || dist < 0.1) continue;
+      toTarget.current.divideScalar(dist);
+      const dot = camDir.current.dot(toTarget.current);
+      if (dot < 0.86) continue;
+      const score = dot * 3 - dist * 0.25;
+      if (score > bestScore) {
+        bestScore = score;
+        bestStation = "customer";
+        bestCustomerId = c.id;
+        bestDroppedId = undefined;
+      }
+    }
+
+    for (let i = 0; i < droppedItems.length; i++) {
+      const item = droppedItems[i];
+      toTarget.current.set(
+        item.position[0] - cam.position.x,
+        0.22 - cam.position.y,
+        item.position[2] - cam.position.z
+      );
+      const dist = toTarget.current.length();
+      if (dist > 3.6 || dist < 0.1) continue;
+      toTarget.current.divideScalar(dist);
+      const dot = camDir.current.dot(toTarget.current);
+      if (dot < 0.84) continue;
+      const score = dot * 3 - dist * 0.25;
+      if (score > bestScore) {
+        bestScore = score;
+        bestStation = "dropped_item";
+        bestCustomerId = undefined;
+        bestDroppedId = item.id;
+      }
+    }
+
+    const hitKey = bestStation
+      ? `${bestStation}:${bestCustomerId ?? ""}:${bestDroppedId ?? ""}`
       : "";
     if (hitKey !== lastHitKeyRef.current) {
       lastHitKeyRef.current = hitKey;
-      onAimChange(bestHit);
+      onAimChange(
+        bestStation
+          ? {
+              station: bestStation,
+              customerId: bestCustomerId,
+              droppedItemId: bestDroppedId,
+            }
+          : null
+      );
     }
   });
 

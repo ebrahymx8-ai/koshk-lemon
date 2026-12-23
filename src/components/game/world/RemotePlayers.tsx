@@ -3,28 +3,49 @@
 import { useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
+import type { PlayerPresencePayload } from "@/lib/roomService";
 import type { NearbyVoicePeer, RoomPlayer } from "@/types/game";
+
+function lerpAngle(current: number, target: number, factor: number): number {
+  let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * factor;
+}
 
 function RemotePlayerAvatar({
   player,
   peerVoice,
+  remotePresenceRef,
 }: {
   player: RoomPlayer;
   peerVoice?: NearbyVoicePeer;
+  remotePresenceRef: React.MutableRefObject<Map<string, PlayerPresencePayload>>;
 }) {
   const groupRef = useRef<THREE.Group>(null);
   const voiceRingRef = useRef<THREE.Mesh>(null);
-  const targetPos = useRef(new THREE.Vector3(0, 0, -1.6));
+  const targetPos = useRef(new THREE.Vector3(1.6, 0, -1.5));
 
-  const pos = player.position ?? [1.6, 1.68, -1.5];
-  const rotY = player.rotationY ?? 0;
+  const fallbackPos = player.position ?? [1.6, 1.68, -1.5];
+  const fallbackRotY = player.rotationY ?? 0;
   const audible = Boolean(peerVoice?.audible && !peerVoice?.micMuted);
 
+  // Smooth exponential interpolation ONLY for remote players (local player never interpolates from network)
   useFrame((state, delta) => {
-    targetPos.current.set(pos[0], 0, pos[2]);
+    const dt = Math.min(delta, 0.05);
+    const live = remotePresenceRef.current.get(player.id);
+    const tx = live ? live.position[0] : fallbackPos[0];
+    const tz = live ? live.position[2] : fallbackPos[2];
+    const tRot = live ? live.rotationY : fallbackRotY;
+
+    targetPos.current.set(tx, 0, tz);
     if (groupRef.current) {
-      groupRef.current.position.lerp(targetPos.current, Math.min(1, delta * 9));
-      groupRef.current.rotation.y = rotY;
+      const alpha = 1 - Math.exp(-12 * dt);
+      groupRef.current.position.lerp(targetPos.current, alpha);
+      groupRef.current.rotation.y = lerpAngle(
+        groupRef.current.rotation.y,
+        tRot,
+        alpha
+      );
     }
     if (voiceRingRef.current) {
       const t = state.clock.getElapsedTime();
@@ -34,7 +55,7 @@ function RemotePlayerAvatar({
   });
 
   return (
-    <group ref={groupRef} position={[pos[0], 0, pos[2]]}>
+    <group ref={groupRef} position={[fallbackPos[0], 0, fallbackPos[2]]}>
       {/* Legs */}
       <mesh position={[-0.14, 0.38, 0]} castShadow>
         <capsuleGeometry args={[0.1, 0.44, 6, 8]} />
@@ -83,12 +104,14 @@ interface RemotePlayersProps {
   players: RoomPlayer[];
   localPlayerId: string;
   nearbyPeers: NearbyVoicePeer[];
+  remotePresenceRef: React.MutableRefObject<Map<string, PlayerPresencePayload>>;
 }
 
 export function RemotePlayers({
   players,
   localPlayerId,
   nearbyPeers,
+  remotePresenceRef,
 }: RemotePlayersProps) {
   const remotes = players.filter((p) => p.id !== localPlayerId);
   if (remotes.length === 0) return null;
@@ -100,6 +123,7 @@ export function RemotePlayers({
           key={player.id}
           player={player}
           peerVoice={nearbyPeers.find((n) => n.playerId === player.id)}
+          remotePresenceRef={remotePresenceRef}
         />
       ))}
     </group>

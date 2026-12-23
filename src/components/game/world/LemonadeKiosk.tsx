@@ -131,7 +131,9 @@ function LemonPile({
   const poolMeshRef = useRef<THREE.InstancedMesh>(null);
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const lodTierRef = useRef<0 | 1 | 2>(0);
-  const lastAppliedKeyRef = useRef<string>("");
+  const lastVisibleRef = useRef<number>(-1);
+  const lastLodRef = useRef<number>(-1);
+  const lastPoolCountRef = useRef<number>(0);
   const poolRef = useRef<FallingLemonParticle[]>(createFallingPool());
   const poolCursorRef = useRef<number>(0);
   const lastBurstRef = useRef<number>(pickBurstNonce);
@@ -174,28 +176,39 @@ function LemonPile({
     }
   }, [pickBurstNonce, pickBurstCount, fillRatio]);
 
-  // Distance-based LOD + pooled falling/rolling physics tick
+  // Distance-based LOD + pooled falling/rolling physics tick (zero allocations, zero setState)
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
 
-    // 1. Update distance-based LOD for the 2,200-lemon shell (0: near <15m, 1: mid <26m, 2: far)
+    // 1. Distance-based LOD with hysteresis to prevent rapid threshold flipping
     const camPos = state.camera.position;
-    const dist = Math.hypot(
-      camPos.x - STATION_POSITIONS.lemonPile.x,
-      camPos.y - STATION_POSITIONS.lemonPile.y,
-      camPos.z - STATION_POSITIONS.lemonPile.z
-    );
-    const nextLod: 0 | 1 | 2 = dist < 15 ? 0 : dist < 26 ? 1 : 2;
+    const dx = camPos.x - STATION_POSITIONS.lemonPile.x;
+    const dy = camPos.y - STATION_POSITIONS.lemonPile.y;
+    const dz = camPos.z - STATION_POSITIONS.lemonPile.z;
+    const distSq = dx * dx + dy * dy + dz * dz;
+
+    let nextLod = lodTierRef.current;
+    if (nextLod === 0) {
+      if (distSq > 16.5 * 16.5) nextLod = 1;
+    } else if (nextLod === 1) {
+      if (distSq < 13.5 * 13.5) nextLod = 0;
+      else if (distSq > 27.5 * 27.5) nextLod = 2;
+    } else {
+      if (distSq < 24.5 * 24.5) nextLod = 1;
+    }
     lodTierRef.current = nextLod;
 
     const visibleFull =
       count <= 0
         ? 0
         : Math.max(1, Math.round(fillRatio * LEMON_MOUNTAIN_INSTANCES));
-    const applyKey = `${visibleFull}:${nextLod}`;
 
-    if (meshRef.current && applyKey !== lastAppliedKeyRef.current) {
-      lastAppliedKeyRef.current = applyKey;
+    if (
+      meshRef.current &&
+      (visibleFull !== lastVisibleRef.current || nextLod !== lastLodRef.current)
+    ) {
+      lastVisibleRef.current = visibleFull;
+      lastLodRef.current = nextLod;
       const mesh = meshRef.current;
       const stride = nextLod === 0 ? 1 : nextLod === 1 ? 2 : 4;
       const lodScaleBoost = nextLod === 0 ? 1 : nextLod === 1 ? 1.22 : 1.45;
@@ -277,9 +290,10 @@ function LemonPile({
         activeWritten++;
       }
 
-      poolMesh.count = activeWritten;
-      if (activeWritten > 0 || poolMesh.instanceMatrix.needsUpdate) {
+      if (activeWritten > 0 || lastPoolCountRef.current > 0) {
+        poolMesh.count = activeWritten;
         poolMesh.instanceMatrix.needsUpdate = true;
+        lastPoolCountRef.current = activeWritten;
       }
     }
   });
@@ -318,15 +332,13 @@ function LemonPile({
         </mesh>
       )}
 
-      {/* High-performance InstancedMesh shell (2,200 lemons with distance LOD) */}
+      {/* High-performance InstancedMesh shell (2,200 lemons with distance LOD; shadow cast by core cone) */}
       <instancedMesh
         ref={meshRef}
         args={[undefined, undefined, LEMON_MOUNTAIN_INSTANCES]}
-        castShadow
-        receiveShadow
         frustumCulled={false}
       >
-        <sphereGeometry args={[0.145, 8, 7]} />
+        <sphereGeometry args={[0.145, 7, 6]} />
         <meshStandardMaterial
           color="#ffe600"
           emissive={highlighted ? "#facc15" : "#000000"}
@@ -340,10 +352,9 @@ function LemonPile({
         ref={poolMeshRef}
         args={[undefined, undefined, FALLING_POOL_SIZE]}
         count={0}
-        castShadow
         frustumCulled={false}
       >
-        <sphereGeometry args={[0.145, 10, 8]} />
+        <sphereGeometry args={[0.145, 8, 7]} />
         <meshStandardMaterial
           color="#fff024"
           emissive="#facc15"

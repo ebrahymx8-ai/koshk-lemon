@@ -7,6 +7,7 @@ import { TrafficAndCustomers } from "@/components/game/world/TrafficAndCustomers
 import { DroppedItems } from "@/components/game/world/DroppedItems";
 import { BranchKiosks } from "@/components/game/world/BranchKiosks";
 import { RemotePlayers } from "@/components/game/world/RemotePlayers";
+import type { PlayerPresencePayload } from "@/lib/roomService";
 import {
   FirstPersonController,
   type RawAimHit,
@@ -49,6 +50,7 @@ interface GameSceneProps {
   roomPlayers: RoomPlayer[];
   localPlayerId: string;
   nearbyVoicePeers: NearbyVoicePeer[];
+  remotePresenceRef: React.MutableRefObject<Map<string, PlayerPresencePayload>>;
   onAimChange: (hit: RawAimHit | null) => void;
   onPointerLockChange?: (locked: boolean) => void;
   onTriggerInteract: () => void;
@@ -79,6 +81,7 @@ export function GameScene({
   roomPlayers,
   localPlayerId,
   nearbyVoicePeers,
+  remotePresenceRef,
   onAimChange,
   onPointerLockChange,
   onTriggerInteract,
@@ -89,7 +92,7 @@ export function GameScene({
     <div id="koshk-canvas-lock-trigger" className="h-full w-full select-none">
       <Canvas
         shadows
-        dpr={[1, 2]}
+        dpr={[1, 1.5]}
         camera={{ fov: 68, near: 0.1, far: 260, position: [0, 1.68, -0.65] }}
       >
         {/* High-saturation sunny cartoon sky */}
@@ -103,8 +106,8 @@ export function GameScene({
           intensity={1.75}
           color="#fffbeb"
           castShadow
-          shadow-mapSize-width={2048}
-          shadow-mapSize-height={2048}
+          shadow-mapSize-width={1024}
+          shadow-mapSize-height={1024}
           shadow-camera-left={-36}
           shadow-camera-right={36}
           shadow-camera-top={36}
@@ -151,11 +154,12 @@ export function GameScene({
           onCustomerArrived={onCustomerArrived}
         />
 
-        {/* Remote Room Players (for 2-3 player rooms + proximity voice visual ring) */}
+        {/* Remote Room Players (interpolated smoothly from throttled presence) */}
         <RemotePlayers
           players={roomPlayers}
           localPlayerId={localPlayerId}
           nearbyPeers={nearbyVoicePeers}
+          remotePresenceRef={remotePresenceRef}
         />
 
         {/* First-Person Movement, Look, Crosshair Aiming, Held Item & Drop (Q/G) */}

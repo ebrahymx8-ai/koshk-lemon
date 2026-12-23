@@ -30,10 +30,12 @@ import {
   joinRoom,
   leaveRoom,
   readLocalSave,
+  subscribeRoomPresence,
   subscribeToRoom,
   syncRoomProgress,
   updatePlayerPresence,
   writeLocalSave,
+  type PlayerPresencePayload,
 } from "@/lib/roomService";
 import {
   DEFAULT_PROXIMITY_DISTANCE,
@@ -219,6 +221,7 @@ export function KoshkLemonGame() {
     position: [PLAYER_SPAWN.x, PLAYER_SPAWN.y, PLAYER_SPAWN.z],
     rotationY: 0,
   });
+  const remotePresenceRef = useRef<Map<string, PlayerPresencePayload>>(new Map());
 
   // Hydrate local save & stable localPlayerId on mount without violating SSR prerender determinism
   useEffect(() => {
@@ -357,13 +360,62 @@ export function KoshkLemonGame() {
     voiceManagerRef.current?.setMicMuted(micMuted);
   }, [micMuted]);
 
-  // Throttled 3D player position & mic state sync while in a room
+  // Subscribe to lightweight remote player presence channel (stored in ref -> zero movement re-renders)
+  useEffect(() => {
+    const presenceMap = remotePresenceRef.current;
+    if (!room?.code || !localPlayerId) {
+      presenceMap.clear();
+      return;
+    }
+    const unsubscribe = subscribeRoomPresence(
+      room.code,
+      room.mode,
+      localPlayerId,
+      (payload) => {
+        presenceMap.set(payload.playerId, payload);
+      }
+    );
+    return () => {
+      unsubscribe();
+      presenceMap.clear();
+    };
+  }, [room?.code, room?.mode, localPlayerId]);
+
+  // Network-throttled & delta-gated presence sender (100ms check, sends only on meaningful move/rot/mic change)
   useEffect(() => {
     if (!room?.code || !localPlayerId) return;
     const code = room.code;
     const mode = room.mode;
-    const syncOnce = () => {
+    let inFlight = false;
+    let lastSentX = Number.NaN;
+    let lastSentZ = Number.NaN;
+    let lastSentRot = Number.NaN;
+    let lastSentMuted: boolean | null = null;
+    let lastSentAt = 0;
+
+    const sendIfNeeded = (force = false) => {
+      if (inFlight) return;
       const pose = playerPoseRef.current;
+      const now = Date.now();
+      const posChanged =
+        Number.isNaN(lastSentX) ||
+        Math.hypot(pose.position[0] - lastSentX, pose.position[2] - lastSentZ) >= 0.16;
+      const rotChanged =
+        Number.isNaN(lastSentRot) || Math.abs(pose.rotationY - lastSentRot) >= 0.14;
+      const muteChanged = lastSentMuted !== micMuted;
+      const heartbeatDue = now - lastSentAt >= 3000;
+
+      if (!force && !posChanged && !rotChanged && !muteChanged && !heartbeatDue) {
+        return;
+      }
+
+      lastSentX = pose.position[0];
+      lastSentZ = pose.position[2];
+      lastSentRot = pose.rotationY;
+      lastSentMuted = micMuted;
+      lastSentAt = now;
+      inFlight = true;
+
       void updatePlayerPresence(
         code,
         mode,
@@ -371,10 +423,13 @@ export function KoshkLemonGame() {
         [pose.position[0], pose.position[1], pose.position[2]],
         pose.rotationY,
         micMuted
-      );
+      ).finally(() => {
+        inFlight = false;
+      });
     };
-    syncOnce();
-    const timer = window.setInterval(syncOnce, 400);
+
+    sendIfNeeded(true);
+    const timer = window.setInterval(() => sendIfNeeded(false), 100);
     return () => window.clearInterval(timer);
   }, [room?.code, room?.mode, localPlayerId, micMuted]);
 
@@ -390,14 +445,12 @@ export function KoshkLemonGame() {
 
       for (const p of currentRoom.players) {
         if (p.id === localPlayerId) continue;
-        const remotePos: [number, number, number] = p.position ?? [
-          PLAYER_SPAWN.x + 1.5,
-          PLAYER_SPAWN.y,
-          PLAYER_SPAWN.z,
-        ];
+        const live = remotePresenceRef.current.get(p.id);
+        const remotePos: [number, number, number] = live?.position ??
+          p.position ?? [PLAYER_SPAWN.x + 1.5, PLAYER_SPAWN.y, PLAYER_SPAWN.z];
         const distance = computeDistance3D(myPos, remotePos);
         const rawGain = computeProximityGain(distance, proximityRange);
-        const peerMuted = Boolean(p.micMuted);
+        const peerMuted = Boolean(live ? live.micMuted : p.micMuted);
         const effectiveGain = peerMuted ? 0 : rawGain;
 
         manager?.setPeerGain(p.id, effectiveGain);
@@ -416,7 +469,10 @@ export function KoshkLemonGame() {
         }
       }
 
-      setNearbyVoicePeers(peers);
+      setNearbyVoicePeers((prev) => {
+        if (prev.length === 0 && peers.length === 0) return prev;
+        return peers;
+      });
     }, 200);
 
     return () => window.clearInterval(timer);
@@ -1368,6 +1424,7 @@ export function KoshkLemonGame() {
         roomPlayers={room?.players ?? []}
         localPlayerId={localPlayerId}
         nearbyVoicePeers={nearbyVoicePeers}
+        remotePresenceRef={remotePresenceRef}
         onAimChange={setAimHit}
         onTriggerInteract={handleTriggerInteract}
         onTriggerDrop={handleTriggerDrop}
