@@ -45,7 +45,10 @@ import {
 } from "@/lib/proximityVoice";
 import { PLAYER_SPAWN } from "@/lib/worldLayout";
 import { playGameSound } from "@/lib/sound";
-import type { RawAimHit } from "@/components/game/world/FirstPersonController";
+import type {
+  LocalPlayerPose,
+  RawAimHit,
+} from "@/components/game/world/FirstPersonController";
 import { GameHUD } from "@/components/ui/GameHUD";
 import { ShopModal } from "@/components/ui/ShopModal";
 import { RoomModal } from "@/components/ui/RoomModal";
@@ -214,12 +217,11 @@ export function KoshkLemonGame() {
     lookDeltaY: 0,
   });
   const dropPosRef = useRef<[number, number, number]>([0, 0.14, 0.4]);
-  const playerPoseRef = useRef<{
-    position: [number, number, number];
-    rotationY: number;
-  }>({
+  const playerPoseRef = useRef<LocalPlayerPose>({
     position: [PLAYER_SPAWN.x, PLAYER_SPAWN.y, PLAYER_SPAWN.z],
+    velocity: [0, 0],
     rotationY: 0,
+    moving: false,
   });
   const remotePresenceRef = useRef<Map<string, PlayerPresencePayload>>(new Map());
 
@@ -381,55 +383,78 @@ export function KoshkLemonGame() {
     };
   }, [room?.code, room?.mode, localPlayerId]);
 
-  // Network-throttled & delta-gated presence sender (100ms check, sends only on meaningful move/rot/mic change)
+  // Fast throttled presence sender (~70ms when moving, delta >= 0.02, non-blocking with velocity & moving flag)
   useEffect(() => {
     if (!room?.code || !localPlayerId) return;
     const code = room.code;
     const mode = room.mode;
     let inFlight = false;
+    let queuedSend = false;
     let lastSentX = Number.NaN;
     let lastSentZ = Number.NaN;
     let lastSentRot = Number.NaN;
+    let lastSentMoving: boolean | null = null;
     let lastSentMuted: boolean | null = null;
     let lastSentAt = 0;
 
     const sendIfNeeded = (force = false) => {
-      if (inFlight) return;
+      if (inFlight) {
+        queuedSend = true;
+        return;
+      }
       const pose = playerPoseRef.current;
       const now = Date.now();
-      const posChanged =
-        Number.isNaN(lastSentX) ||
-        Math.hypot(pose.position[0] - lastSentX, pose.position[2] - lastSentZ) >= 0.16;
-      const rotChanged =
-        Number.isNaN(lastSentRot) || Math.abs(pose.rotationY - lastSentRot) >= 0.14;
+      const posDelta = Number.isNaN(lastSentX)
+        ? Infinity
+        : Math.hypot(pose.position[0] - lastSentX, pose.position[2] - lastSentZ);
+      const rotDelta = Number.isNaN(lastSentRot)
+        ? Infinity
+        : Math.abs(pose.rotationY - lastSentRot);
+      const movingChanged = lastSentMoving !== pose.moving;
       const muteChanged = lastSentMuted !== micMuted;
-      const heartbeatDue = now - lastSentAt >= 3000;
+      const heartbeatDue = now - lastSentAt >= 2500;
 
-      if (!force && !posChanged && !rotChanged && !muteChanged && !heartbeatDue) {
+      // Skip sending if movement & rotation deltas are below 0.02 and no state flags changed
+      if (
+        !force &&
+        posDelta < 0.02 &&
+        rotDelta < 0.03 &&
+        !movingChanged &&
+        !muteChanged &&
+        !heartbeatDue
+      ) {
         return;
       }
 
       lastSentX = pose.position[0];
       lastSentZ = pose.position[2];
       lastSentRot = pose.rotationY;
+      lastSentMoving = pose.moving;
       lastSentMuted = micMuted;
       lastSentAt = now;
       inFlight = true;
+      queuedSend = false;
 
       void updatePlayerPresence(
         code,
         mode,
         localPlayerId,
         [pose.position[0], pose.position[1], pose.position[2]],
+        [pose.velocity[0], pose.velocity[1]],
         pose.rotationY,
+        pose.moving,
         micMuted
       ).finally(() => {
         inFlight = false;
+        if (queuedSend) {
+          queuedSend = false;
+          sendIfNeeded(false);
+        }
       });
     };
 
     sendIfNeeded(true);
-    const timer = window.setInterval(() => sendIfNeeded(false), 100);
+    const timer = window.setInterval(() => sendIfNeeded(false), 75);
     return () => window.clearInterval(timer);
   }, [room?.code, room?.mode, localPlayerId, micMuted]);
 

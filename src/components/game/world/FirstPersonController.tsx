@@ -26,6 +26,13 @@ export interface RawAimHit {
   droppedItemId?: string;
 }
 
+export interface LocalPlayerPose {
+  position: [number, number, number];
+  velocity: [number, number];
+  rotationY: number;
+  moving: boolean;
+}
+
 interface FirstPersonControllerProps {
   uiModalOpen: boolean;
   customers: CustomerOrderInfo[];
@@ -34,10 +41,7 @@ interface FirstPersonControllerProps {
   moveSpeed: number;
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   dropPosRef: React.MutableRefObject<[number, number, number]>;
-  playerPoseRef: React.MutableRefObject<{
-    position: [number, number, number];
-    rotationY: number;
-  }>;
+  playerPoseRef: React.MutableRefObject<LocalPlayerPose>;
   onAimChange: (hit: RawAimHit | null) => void;
   onPointerLockChange?: (locked: boolean) => void;
   onTriggerInteract: () => void;
@@ -319,13 +323,16 @@ export function FirstPersonController({
       heldGroupRef.current.translateZ(-0.62);
     }
 
-    // Publish live 3D player position & yaw locally (never overwritten by Firestore!)
+    // Publish live 3D player position, velocity & yaw locally (never overwritten by Firestore!)
     cam.getWorldDirection(camDir.current);
-    const posePos = playerPoseRef.current.position;
-    posePos[0] = cam.position.x;
-    posePos[1] = cam.position.y;
-    posePos[2] = cam.position.z;
-    playerPoseRef.current.rotationY = Math.atan2(camDir.current.x, camDir.current.z);
+    const pose = playerPoseRef.current;
+    pose.position[0] = cam.position.x;
+    pose.position[1] = cam.position.y;
+    pose.position[2] = cam.position.z;
+    pose.velocity[0] = vel.x;
+    pose.velocity[1] = vel.z;
+    pose.rotationY = Math.atan2(camDir.current.x, camDir.current.z);
+    pose.moving = isMoving;
 
     // Track ground drop coordinate ~1.15m directly in front of player (zero allocation)
     forwardVec.current.set(camDir.current.x, 0, camDir.current.z);

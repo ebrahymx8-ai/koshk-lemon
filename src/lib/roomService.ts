@@ -34,9 +34,12 @@ const PLAYER_COLORS = ["#ef4444", "#3b82f6", "#10b981"];
 export interface PlayerPresencePayload {
   playerId: string;
   position: [number, number, number];
+  velocity: [number, number];
   rotationY: number;
+  moving: boolean;
   micMuted: boolean;
   updatedAt: number;
+  receivedAt?: number;
 }
 
 export function generateRoomCode(): string {
@@ -472,7 +475,9 @@ export async function updatePlayerPresence(
   mode: "firebase" | "local",
   playerId: string,
   position: [number, number, number],
+  velocity: [number, number],
   rotationY: number,
+  moving: boolean,
   micMuted: boolean
 ): Promise<void> {
   const payload: PlayerPresencePayload = {
@@ -482,7 +487,12 @@ export async function updatePlayerPresence(
       Math.round(position[1] * 100) / 100,
       Math.round(position[2] * 100) / 100,
     ],
+    velocity: [
+      Math.round(velocity[0] * 100) / 100,
+      Math.round(velocity[1] * 100) / 100,
+    ],
     rotationY: Math.round(rotationY * 100) / 100,
+    moving,
     micMuted,
     updatedAt: Date.now(),
   };
@@ -518,11 +528,20 @@ export function subscribeRoomPresence(
   localPlayerId: string,
   onPresence: (payload: PlayerPresencePayload) => void
 ): () => void {
-  const handle = (payload: PlayerPresencePayload) => {
-    if (!payload || !payload.playerId || payload.playerId === localPlayerId) {
+  const handle = (raw: PlayerPresencePayload) => {
+    if (!raw || !raw.playerId || raw.playerId === localPlayerId) {
       return;
     }
-    onPresence(payload);
+    const velocity: [number, number] = Array.isArray(raw.velocity)
+      ? [raw.velocity[0] ?? 0, raw.velocity[1] ?? 0]
+      : [0, 0];
+    onPresence({
+      ...raw,
+      velocity,
+      moving: Boolean(raw.moving),
+      // Stamp local monotonic receipt time for skew-free dead reckoning
+      receivedAt: typeof performance !== "undefined" ? performance.now() : Date.now(),
+    });
   };
 
   if (mode === "firebase") {

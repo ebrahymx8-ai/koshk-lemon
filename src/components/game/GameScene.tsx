@@ -10,6 +10,7 @@ import { RemotePlayers } from "@/components/game/world/RemotePlayers";
 import type { PlayerPresencePayload } from "@/lib/roomService";
 import {
   FirstPersonController,
+  type LocalPlayerPose,
   type RawAimHit,
 } from "@/components/game/world/FirstPersonController";
 import type {
@@ -43,10 +44,7 @@ interface GameSceneProps {
   servedNonce: number;
   mobileInputRef: React.MutableRefObject<MobileInputState>;
   dropPosRef: React.MutableRefObject<[number, number, number]>;
-  playerPoseRef: React.MutableRefObject<{
-    position: [number, number, number];
-    rotationY: number;
-  }>;
+  playerPoseRef: React.MutableRefObject<LocalPlayerPose>;
   roomPlayers: RoomPlayer[];
   localPlayerId: string;
   nearbyVoicePeers: NearbyVoicePeer[];
