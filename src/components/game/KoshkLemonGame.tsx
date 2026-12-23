@@ -1103,12 +1103,12 @@ export function KoshkLemonGame() {
         balance={balance}
         cupsServed={cupsServed}
         lemonPileCount={lemonPileCount}
+        pitcherJuiceMl={prep.pitcherJuiceMl}
         maxPitcherMl={maxPitcherMl}
         kioskLevel={kioskLevel}
         openBranchesCount={openBranchesCount}
         heldItem={heldItem}
         carryLimit={carryLimit}
-        prep={prep}
         interactTarget={interactTarget}
         pointerLocked={pointerLocked}
         uiModalOpen={uiModalOpen}

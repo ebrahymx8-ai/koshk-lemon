@@ -1,18 +1,13 @@
 "use client";
 
-import { useRef, useState } from "react";
-import {
-  CUP_JUICE_COST_ML,
-  INITIAL_LEMON_PILE,
-  MAX_ROOM_PLAYERS,
-} from "@/lib/shopCatalog";
+import { useEffect, useRef, useState } from "react";
+import { INITIAL_LEMON_PILE, MAX_ROOM_PLAYERS } from "@/lib/shopCatalog";
 import { requestLandscapeFullscreen } from "@/components/ui/MobileLandscapeGuard";
 import type {
   FloatingToast,
   HeldItem,
   InteractTarget,
   MobileInputState,
-  PrepStationState,
   RoomState,
 } from "@/types/game";
 
@@ -20,12 +15,12 @@ interface GameHUDProps {
   balance: number;
   cupsServed: number;
   lemonPileCount: number;
+  pitcherJuiceMl: number;
   maxPitcherMl: number;
   kioskLevel: number;
   openBranchesCount: number;
   heldItem: HeldItem;
   carryLimit: number;
-  prep: PrepStationState;
   interactTarget: InteractTarget | null;
   pointerLocked: boolean;
   uiModalOpen: boolean;
@@ -43,22 +38,10 @@ interface GameHUDProps {
   onRequestLock: () => void;
 }
 
-const LOOP_STEPS = [
-  { id: 1, title: "التقاط ليمون" },
-  { id: 2, title: "وضع على اللوح" },
-  { id: 3, title: "تقطيع" },
-  { id: 4, title: "عصر في الوعاء" },
-  { id: 5, title: "صب في كوب" },
-  { id: 6, title: "تسليم للزبون" },
-];
-
-function computeActiveStep(held: HeldItem, prep: PrepStationState): number {
-  if (held.type === "lemonade_cup") return 6;
-  if (prep.pitcherJuiceMl >= CUP_JUICE_COST_ML) return 5;
-  if (held.type === "cut_lemon") return 4;
-  if (prep.boardWholeLemons > 0) return 3;
-  if (held.type === "whole_lemon") return 2;
-  return 1;
+interface TrackedPointer {
+  role: "joystick" | "look" | "action";
+  lastX: number;
+  lastY: number;
 }
 
 function getTouchInteractLabel(target: InteractTarget | null): {
@@ -102,12 +85,12 @@ export function GameHUD({
   balance,
   cupsServed,
   lemonPileCount,
+  pitcherJuiceMl,
   maxPitcherMl,
   kioskLevel,
   openBranchesCount,
   heldItem,
   carryLimit,
-  prep,
   interactTarget,
   pointerLocked,
   uiModalOpen,
@@ -124,8 +107,10 @@ export function GameHUD({
   onTriggerDrop,
   onRequestLock,
 }: GameHUDProps) {
-  const activeStep = computeActiveStep(heldItem, prep);
-  const lastTouchRef = useRef<{ x: number; y: number } | null>(null);
+  // Independent multi-touch pointer tracking by pointerId
+  const activePointersRef = useRef<Map<number, TrackedPointer>>(new Map());
+  const joystickPointerIdRef = useRef<number | null>(null);
+  const lookPointerIdRef = useRef<number | null>(null);
   const joystickCenterRef = useRef<{ x: number; y: number } | null>(null);
   const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({
     x: 0,
@@ -154,6 +139,10 @@ export function GameHUD({
   };
 
   const resetJoystick = () => {
+    if (joystickPointerIdRef.current !== null) {
+      activePointersRef.current.delete(joystickPointerIdRef.current);
+      joystickPointerIdRef.current = null;
+    }
     joystickCenterRef.current = null;
     setKnobOffset({ x: 0, y: 0 });
     mobileInputRef.current.forward = false;
@@ -162,6 +151,22 @@ export function GameHUD({
     mobileInputRef.current.right = false;
   };
 
+  // Clear active touch inputs safely when modals open or touch controls hide
+  useEffect(() => {
+    if (!showMobileControls || uiModalOpen) {
+      activePointersRef.current.clear();
+      joystickPointerIdRef.current = null;
+      lookPointerIdRef.current = null;
+      joystickCenterRef.current = null;
+      mobileInputRef.current.forward = false;
+      mobileInputRef.current.backward = false;
+      mobileInputRef.current.left = false;
+      mobileInputRef.current.right = false;
+      mobileInputRef.current.lookDeltaX = 0;
+      mobileInputRef.current.lookDeltaY = 0;
+    }
+  }, [showMobileControls, uiModalOpen, mobileInputRef]);
+
   const touchInteract = getTouchInteractLabel(interactTarget);
 
   return (
@@ -169,139 +174,111 @@ export function GameHUD({
       className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-3 sm:p-4"
       dir="rtl"
     >
-      {/* === TOP HUD & SLIM CORE LOOP STEPPER === */}
-      <div className="flex flex-col gap-1.5">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          {/* Right cluster (RTL start): Balance, Room & Stats */}
-          <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-            {/* Balance Card */}
-            <div className="flex items-center gap-2.5 rounded-2xl border-3 border-amber-400 bg-white/95 px-4 py-2 shadow-lg">
-              <span className="text-2xl">💰</span>
-              <div>
-                <div className="text-[11px] font-extrabold text-slate-500">
-                  {room ? `الرصيد المشترك • غرفة #${room.code}` : "الرصيد"}
-                </div>
-                <div className="text-xl font-black leading-none text-amber-600">
-                  {balance} ريال
-                </div>
+      {/* === TOP HUD BAR === */}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        {/* Right cluster (RTL start): Balance, Room & Stats */}
+        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+          {/* Balance Card */}
+          <div className="flex items-center gap-2.5 rounded-2xl border-3 border-amber-400 bg-white/95 px-4 py-2 shadow-lg">
+            <span className="text-2xl">💰</span>
+            <div>
+              <div className="text-[11px] font-extrabold text-slate-500">
+                {room ? `الرصيد المشترك • غرفة #${room.code}` : "الرصيد"}
               </div>
-            </div>
-
-            {/* Lemon Pile, Pitcher, Kiosk Level & Branches Status */}
-            <div className="hidden items-center gap-2.5 rounded-2xl border-2 border-yellow-300 bg-white/90 px-3.5 py-2 text-xs font-extrabold text-slate-700 shadow md:flex">
-              <span>
-                🍋 الجبل: {lemonPileCount}/{INITIAL_LEMON_PILE}
-              </span>
-              <span className="text-slate-300">|</span>
-              <span>
-                🫗 الوعاء: {prep.pitcherJuiceMl}/{maxPitcherMl} مل
-              </span>
-              <span className="text-slate-300">|</span>
-              <span>⛺ كشك {kioskLevel}</span>
-              {openBranchesCount > 0 && (
-                <>
-                  <span className="text-slate-300">|</span>
-                  <span className="text-emerald-700">
-                    🗺️ فروع: {openBranchesCount}
-                  </span>
-                </>
-              )}
-              <span className="text-slate-300">|</span>
-              <span>🥤 مباع: {cupsServed}</span>
+              <div className="text-xl font-black leading-none text-amber-600">
+                {balance} ريال
+              </div>
             </div>
           </div>
 
-          {/* Left cluster (RTL end): Shop Button, Online Room Button, Toggles */}
-          <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onOpenShop}
-              className="flex cursor-pointer items-center gap-2 rounded-2xl border-3 border-amber-300 bg-gradient-to-b from-red-500 to-red-600 px-4 py-2 text-sm font-black text-white shadow-lg transition hover:brightness-110 active:scale-95"
-            >
-              <span>🛒</span>
-              <span>المتجر</span>
-              <kbd className="hidden rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
-                B
-              </kbd>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenRoom}
-              className="flex cursor-pointer items-center gap-2 rounded-2xl border-2 border-sky-300 bg-sky-600/95 px-3.5 py-2 text-sm font-black text-white shadow-lg transition hover:bg-sky-500 active:scale-95"
-            >
-              <span>👥</span>
-              <span>
-                {room
-                  ? `غرفة ${room.code} (${room.players.length}/${MAX_ROOM_PLAYERS})`
-                  : "غرفة أونلاين"}
-              </span>
-              <span
-                className={`h-2.5 w-2.5 rounded-full ${
-                  room?.mode === "firebase" ? "bg-emerald-300" : "bg-amber-300"
-                }`}
-              />
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleMobileControls}
-              title="أزرار التحكم باللمس"
-              className={`cursor-pointer rounded-2xl border-2 px-3 py-2 text-sm font-black shadow transition ${
-                showMobileControls
-                  ? "border-emerald-300 bg-emerald-500 text-white"
-                  : "border-white/70 bg-white/90 text-slate-700 hover:bg-white"
-              }`}
-            >
-              📱
-            </button>
-
-            {showMobileControls && (
-              <button
-                type="button"
-                onClick={() => void requestLandscapeFullscreen()}
-                title="ملء الشاشة بالوضع الأفقي"
-                className="cursor-pointer rounded-2xl border-2 border-amber-300 bg-amber-400/95 px-3 py-2 text-sm font-black text-slate-950 shadow transition hover:bg-amber-300 active:scale-95"
-              >
-                ⛶
-              </button>
+          {/* Lemon Pile, Pitcher, Kiosk Level & Branches Status */}
+          <div className="hidden items-center gap-2.5 rounded-2xl border-2 border-yellow-300 bg-white/90 px-3.5 py-2 text-xs font-extrabold text-slate-700 shadow md:flex">
+            <span>
+              🍋 الجبل: {lemonPileCount}/{INITIAL_LEMON_PILE}
+            </span>
+            <span className="text-slate-300">|</span>
+            <span>
+              🫗 الوعاء: {pitcherJuiceMl}/{maxPitcherMl} مل
+            </span>
+            <span className="text-slate-300">|</span>
+            <span>⛺ كشك {kioskLevel}</span>
+            {openBranchesCount > 0 && (
+              <>
+                <span className="text-slate-300">|</span>
+                <span className="text-emerald-700">
+                  🗺️ فروع: {openBranchesCount}
+                </span>
+              </>
             )}
-
-            <button
-              type="button"
-              onClick={onToggleMute}
-              title={muted ? "تشغيل الصوت" : "كتم الصوت"}
-              className="cursor-pointer rounded-2xl border-2 border-white/70 bg-white/90 px-3 py-2 text-sm font-black text-slate-700 shadow transition hover:bg-white"
-            >
-              {muted ? "🔇" : "🔊"}
-            </button>
+            <span className="text-slate-300">|</span>
+            <span>🥤 مباع: {cupsServed}</span>
           </div>
         </div>
 
-        {/* === CORE LOOP STEPPER (slim translucent bar directly below top HUD) === */}
-        <div className="mx-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-full border border-white/15 bg-slate-950/35 px-2.5 py-1 text-[10px] font-extrabold text-white/95 backdrop-blur-xs sm:text-[11px]">
-          {LOOP_STEPS.map((step, idx) => {
-            const isCurrent = step.id === activeStep;
-            const isDone = step.id < activeStep;
-            return (
-              <div key={step.id} className="flex items-center gap-1">
-                <span
-                  className={`rounded-full px-2 py-0.5 leading-tight transition ${
-                    isCurrent
-                      ? "bg-yellow-400/95 text-slate-950 shadow-sm"
-                      : isDone
-                        ? "bg-emerald-500/75 text-white"
-                        : "bg-white/10 text-white/75"
-                  }`}
-                >
-                  {step.id}. {step.title}
-                </span>
-                {idx < LOOP_STEPS.length - 1 && (
-                  <span className="text-white/45">←</span>
-                )}
-              </div>
-            );
-          })}
+        {/* Left cluster (RTL end): Shop Button, Online Room Button, Toggles */}
+        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenShop}
+            className="flex cursor-pointer items-center gap-2 rounded-2xl border-3 border-amber-300 bg-gradient-to-b from-red-500 to-red-600 px-4 py-2 text-sm font-black text-white shadow-lg transition hover:brightness-110 active:scale-95"
+          >
+            <span>🛒</span>
+            <span>المتجر</span>
+            <kbd className="hidden rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
+              B
+            </kbd>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenRoom}
+            className="flex cursor-pointer items-center gap-2 rounded-2xl border-2 border-sky-300 bg-sky-600/95 px-3.5 py-2 text-sm font-black text-white shadow-lg transition hover:bg-sky-500 active:scale-95"
+          >
+            <span>👥</span>
+            <span>
+              {room
+                ? `غرفة ${room.code} (${room.players.length}/${MAX_ROOM_PLAYERS})`
+                : "غرفة أونلاين"}
+            </span>
+            <span
+              className={`h-2.5 w-2.5 rounded-full ${
+                room?.mode === "firebase" ? "bg-emerald-300" : "bg-amber-300"
+              }`}
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleMobileControls}
+            title="أزرار التحكم باللمس"
+            className={`cursor-pointer rounded-2xl border-2 px-3 py-2 text-sm font-black shadow transition ${
+              showMobileControls
+                ? "border-emerald-300 bg-emerald-500 text-white"
+                : "border-white/70 bg-white/90 text-slate-700 hover:bg-white"
+            }`}
+          >
+            📱
+          </button>
+
+          {showMobileControls && (
+            <button
+              type="button"
+              onClick={() => void requestLandscapeFullscreen()}
+              title="ملء الشاشة بالوضع الأفقي"
+              className="cursor-pointer rounded-2xl border-2 border-amber-300 bg-amber-400/95 px-3 py-2 text-sm font-black text-slate-950 shadow transition hover:bg-amber-300 active:scale-95"
+            >
+              ⛶
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onToggleMute}
+            title={muted ? "تشغيل الصوت" : "كتم الصوت"}
+            className="cursor-pointer rounded-2xl border-2 border-white/70 bg-white/90 px-3 py-2 text-sm font-black text-slate-700 shadow transition hover:bg-white"
+          >
+            {muted ? "🔇" : "🔊"}
+          </button>
         </div>
       </div>
 
@@ -367,7 +344,7 @@ export function GameHUD({
       </div>
 
       {/* === FLOATING EARNINGS / ACTION TOASTS === */}
-      <div className="pointer-events-none fixed left-1/2 top-28 z-40 flex -translate-x-1/2 flex-col items-center gap-1.5">
+      <div className="pointer-events-none fixed left-1/2 top-20 z-40 flex -translate-x-1/2 flex-col items-center gap-1.5">
         {toasts.map((t) => (
           <div
             key={t.id}
@@ -386,61 +363,101 @@ export function GameHUD({
         ))}
       </div>
 
-      {/* === LANDSCAPE MOBILE TOUCH CONTROLS (Joystick Left + Look Right + Thumb Actions) === */}
+      {/* === MULTI-TOUCH LANDSCAPE MOBILE CONTROLS (Independent pointerId tracking) === */}
       {showMobileControls && !uiModalOpen && (
         <div dir="ltr" className="pointer-events-none fixed inset-0 z-20">
-          {/* Right half invisible camera look-drag pad (starts below top HUD to avoid overlap) */}
+          {/* RIGHT HALF: Independent Camera Look-Drag Pad */}
           <div
-            className="pointer-events-auto fixed bottom-0 right-0 top-20 z-20 w-1/2 touch-none"
-            onTouchStart={(e) => {
-              const t = e.touches[0];
-              if (t) lastTouchRef.current = { x: t.clientX, y: t.clientY };
+            style={{ touchAction: "none" }}
+            className="pointer-events-auto fixed bottom-0 right-0 top-20 z-20 w-1/2 touch-none select-none"
+            onPointerDown={(e) => {
+              if (lookPointerIdRef.current !== null) return;
+              if (e.pointerId === joystickPointerIdRef.current) return;
+              lookPointerIdRef.current = e.pointerId;
+              activePointersRef.current.set(e.pointerId, {
+                role: "look",
+                lastX: e.clientX,
+                lastY: e.clientY,
+              });
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // Ignore if capture is unsupported for synthetic events
+              }
             }}
-            onTouchMove={(e) => {
-              const t = e.touches[0];
-              if (!t || !lastTouchRef.current) return;
-              mobileInputRef.current.lookDeltaX += t.clientX - lastTouchRef.current.x;
-              mobileInputRef.current.lookDeltaY += t.clientY - lastTouchRef.current.y;
-              lastTouchRef.current = { x: t.clientX, y: t.clientY };
+            onPointerMove={(e) => {
+              if (e.pointerId !== lookPointerIdRef.current) return;
+              const prev = activePointersRef.current.get(e.pointerId);
+              if (!prev) return;
+              mobileInputRef.current.lookDeltaX += e.clientX - prev.lastX;
+              mobileInputRef.current.lookDeltaY += e.clientY - prev.lastY;
+              prev.lastX = e.clientX;
+              prev.lastY = e.clientY;
             }}
-            onTouchEnd={() => {
-              lastTouchRef.current = null;
+            onPointerUp={(e) => {
+              if (e.pointerId !== lookPointerIdRef.current) return;
+              activePointersRef.current.delete(e.pointerId);
+              lookPointerIdRef.current = null;
+            }}
+            onPointerCancel={(e) => {
+              if (e.pointerId !== lookPointerIdRef.current) return;
+              activePointersRef.current.delete(e.pointerId);
+              lookPointerIdRef.current = null;
+            }}
+            onLostPointerCapture={(e) => {
+              if (e.pointerId !== lookPointerIdRef.current) return;
+              activePointersRef.current.delete(e.pointerId);
+              lookPointerIdRef.current = null;
             }}
           />
 
-          {/* LEFT SIDE: Virtual Analog Movement Joystick */}
+          {/* LEFT SIDE: Independent Virtual Analog Movement Joystick */}
           <div
-            className="pointer-events-auto fixed bottom-5 left-5 z-30 flex h-32 w-32 touch-none items-center justify-center rounded-full border-3 border-white/60 bg-slate-950/45 shadow-xl backdrop-blur-xs"
-            onTouchStart={(e) => {
+            style={{ touchAction: "none" }}
+            className="pointer-events-auto fixed bottom-5 left-5 z-30 flex h-32 w-32 touch-none select-none items-center justify-center rounded-full border-3 border-white/60 bg-slate-950/45 shadow-xl backdrop-blur-xs"
+            onPointerDown={(e) => {
+              if (joystickPointerIdRef.current !== null) return;
+              if (e.pointerId === lookPointerIdRef.current) return;
+              e.stopPropagation();
+              joystickPointerIdRef.current = e.pointerId;
+              activePointersRef.current.set(e.pointerId, {
+                role: "joystick",
+                lastX: e.clientX,
+                lastY: e.clientY,
+              });
               const rect = e.currentTarget.getBoundingClientRect();
               joystickCenterRef.current = {
                 x: rect.left + rect.width / 2,
                 y: rect.top + rect.height / 2,
               };
-              const t = e.touches[0];
-              if (t) updateJoystickFromPoint(t.clientX, t.clientY);
-            }}
-            onTouchMove={(e) => {
-              const t = e.touches[0];
-              if (t) updateJoystickFromPoint(t.clientX, t.clientY);
-            }}
-            onTouchEnd={resetJoystick}
-            onTouchCancel={resetJoystick}
-            onMouseDown={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              joystickCenterRef.current = {
-                x: rect.left + rect.width / 2,
-                y: rect.top + rect.height / 2,
-              };
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // Ignore if capture is unsupported
+              }
               updateJoystickFromPoint(e.clientX, e.clientY);
             }}
-            onMouseMove={(e) => {
-              if (joystickCenterRef.current) {
-                updateJoystickFromPoint(e.clientX, e.clientY);
+            onPointerMove={(e) => {
+              if (e.pointerId !== joystickPointerIdRef.current) return;
+              const tracked = activePointersRef.current.get(e.pointerId);
+              if (tracked) {
+                tracked.lastX = e.clientX;
+                tracked.lastY = e.clientY;
               }
+              updateJoystickFromPoint(e.clientX, e.clientY);
             }}
-            onMouseUp={resetJoystick}
-            onMouseLeave={resetJoystick}
+            onPointerUp={(e) => {
+              if (e.pointerId !== joystickPointerIdRef.current) return;
+              resetJoystick();
+            }}
+            onPointerCancel={(e) => {
+              if (e.pointerId !== joystickPointerIdRef.current) return;
+              resetJoystick();
+            }}
+            onLostPointerCapture={(e) => {
+              if (e.pointerId !== joystickPointerIdRef.current) return;
+              resetJoystick();
+            }}
             aria-label="عصا الحركة"
           >
             {/* Subtle directional guides */}
@@ -466,13 +483,33 @@ export function GameHUD({
             />
           </div>
 
-          {/* RIGHT SIDE: Thumb-Reach Action Cluster (Interact + Conditional Drop) */}
-          <div className="pointer-events-auto fixed bottom-5 right-5 z-30 flex items-end gap-3">
+          {/* RIGHT SIDE: Independent Multi-Touch Thumb Action Buttons */}
+          <div
+            style={{ touchAction: "none" }}
+            className="pointer-events-auto fixed bottom-5 right-5 z-30 flex touch-none select-none items-end gap-3"
+          >
             {heldItem.type !== "none" && (
               <button
                 type="button"
-                onClick={onTriggerDrop}
-                className="flex h-16 w-16 flex-col items-center justify-center rounded-full border-3 border-amber-200 bg-orange-500/95 text-center text-xs font-black text-white shadow-xl active:scale-95"
+                style={{ touchAction: "none" }}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  activePointersRef.current.set(e.pointerId, {
+                    role: "action",
+                    lastX: e.clientX,
+                    lastY: e.clientY,
+                  });
+                  onTriggerDrop();
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  activePointersRef.current.delete(e.pointerId);
+                }}
+                onPointerCancel={(e) => {
+                  activePointersRef.current.delete(e.pointerId);
+                }}
+                className="flex h-16 w-16 touch-none flex-col items-center justify-center rounded-full border-3 border-amber-200 bg-orange-500/95 text-center text-xs font-black text-white shadow-xl active:scale-95"
                 aria-label="ترك العنصر"
               >
                 <span className="text-base leading-none">⬇️</span>
@@ -482,8 +519,25 @@ export function GameHUD({
 
             <button
               type="button"
-              onClick={onTriggerInteract}
-              className={`flex h-20 w-20 flex-col items-center justify-center rounded-full border-4 text-center text-xs font-black text-white shadow-xl transition active:scale-95 ${
+              style={{ touchAction: "none" }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                activePointersRef.current.set(e.pointerId, {
+                  role: "action",
+                  lastX: e.clientX,
+                  lastY: e.clientY,
+                });
+                onTriggerInteract();
+              }}
+              onPointerUp={(e) => {
+                e.stopPropagation();
+                activePointersRef.current.delete(e.pointerId);
+              }}
+              onPointerCancel={(e) => {
+                activePointersRef.current.delete(e.pointerId);
+              }}
+              className={`flex h-20 w-20 touch-none flex-col items-center justify-center rounded-full border-4 text-center text-xs font-black text-white shadow-xl transition active:scale-95 ${
                 interactTarget?.canInteract
                   ? "border-yellow-200 bg-emerald-500/95 ring-4 ring-yellow-300/40"
                   : "border-white/70 bg-emerald-600/85"
@@ -497,7 +551,7 @@ export function GameHUD({
         </div>
       )}
 
-      {/* === BOTTOM BAR: Held Item (+ Drop Button on Desktop) & Quick Controls === */}
+      {/* === BOTTOM BAR: Held Item (+ Drop Button on Desktop) === */}
       <div
         className={`flex items-end gap-2 ${
           showMobileControls ? "justify-center" : "justify-between"
@@ -518,12 +572,6 @@ export function GameHUD({
             </button>
           )}
         </div>
-
-        {!showMobileControls && (
-          <div className="hidden rounded-2xl bg-slate-950/60 px-3.5 py-2 text-xs font-bold text-white/90 backdrop-blur-xs sm:block">
-            WASD حركة • E / نقر تفاعل • Q / G ترك • B المتجر • M الغرفة
-          </div>
-        )}
       </div>
     </div>
   );
