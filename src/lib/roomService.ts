@@ -25,6 +25,7 @@ import type {
   CarrierWorkerSyncPayload,
   DayPhase,
   HeldItem,
+  JuiceAddonId,
   LocalSaveSnapshot,
   PurchasedGearMap,
   RoomPlayer,
@@ -46,8 +47,8 @@ const VOICE_SIGNAL_CHANNEL_NAME = "koshk-lemon-voice-signals-v1";
 const PLAYER_COLORS = ["#ef4444", "#3b82f6", "#10b981"];
 
 export const HEARTBEAT_INTERVAL_MS = 12_000;
-export const PLAYER_STALE_TIMEOUT_MS = 35_000;
-export const OFFLINE_GRACE_MS = 8_000;
+export const PLAYER_STALE_TIMEOUT_MS = 90_000;
+export const OFFLINE_GRACE_MS = 35_000;
 
 export interface PlayerPresencePayload {
   playerId: string;
@@ -57,6 +58,7 @@ export interface PlayerPresencePayload {
   moving: boolean;
   micMuted: boolean;
   heldItem?: HeldItem;
+  cupAddons?: JuiceAddonId[];
   tool?: "none" | "scoop" | "basket";
   equippedGearId?: ShopItemId | null;
   pickNonce?: number;
@@ -67,8 +69,47 @@ export interface PlayerPresencePayload {
   receivedAt?: number;
 }
 
+export function normalizeRoomCode(input: string): string {
+  return input.trim().toUpperCase().replace(/\s+/g, "");
+}
+
 export function generateRoomCode(): string {
-  return String(Math.floor(1000 + Math.random() * 9000));
+  return normalizeRoomCode(String(Math.floor(1000 + Math.random() * 9000)));
+}
+
+function mapFirestoreRoomError(err: unknown, context: "create" | "join"): string {
+  const code =
+    typeof err === "object" && err !== null && "code" in err
+      ? String((err as { code?: unknown }).code ?? "")
+      : "";
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+
+  if (msg === "NOT_FOUND") {
+    return "رمز الغرفة غير موجود. تأكد من الرمز وحاول مرة أخرى.";
+  }
+  if (msg === "ROOM_CLOSED") {
+    return "الغرفة مغلقة حالياً ولا يمكن الانضمام إليها.";
+  }
+  if (msg === "PLAYER_KICKED") {
+    return "تم طردك من هذه الغرفة بواسطة المضيف.";
+  }
+  if (msg === "ROOM_FULL") {
+    return "الغرفة ممتلئة (الحد الأقصى 3 لاعبين).";
+  }
+  if (
+    code === "permission-denied" ||
+    msg.includes("permission-denied") ||
+    msg.includes("Missing or insufficient permissions")
+  ) {
+    return "تم رفض صلاحيات Firestore (permission-denied). تحقق من قواعد الأمان لمجموعة الغرف.";
+  }
+  if (code === "unavailable" || code === "deadline-exceeded") {
+    return "تعذّر الاتصال بخادم Firestore حالياً. تحقق من الإنترنت وحاول مرة أخرى.";
+  }
+  const detail = code || msg || "خطأ غير متوقع";
+  return context === "create"
+    ? `تعذّر إنشاء الغرفة (${detail}).`
+    : `تعذّر الانضمام للغرفة (${detail}).`;
 }
 
 export function createLocalPlayerId(): string {
@@ -149,8 +190,12 @@ function normalizePlayer(raw: Partial<RoomPlayer>, fallbackIndex: number): RoomP
 }
 
 export function isPlayerStale(player: RoomPlayer, now = Date.now()): boolean {
-  const age = now - (player.lastSeen || player.joinedAt || 0);
-  if (!player.online && age >= OFFLINE_GRACE_MS) {
+  const refTs = player.lastSeen || player.joinedAt || 0;
+  if (!refTs) return false;
+  const age = now - refTs;
+  // Never consider a player stale when clock skew makes age negative or tiny
+  if (age < 0) return false;
+  if (player.online === false && age >= OFFLINE_GRACE_MS) {
     return true;
   }
   return age >= PLAYER_STALE_TIMEOUT_MS;
@@ -349,7 +394,7 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
   const seatingOwned =
     Boolean(raw.seatingOwned || derivedSeatingLevel > 0) && derivedSeatingLevel > 0;
   return {
-    code: raw.code ?? "0000",
+    code: normalizeRoomCode(raw.code ?? "0000"),
     mode: raw.mode === "firebase" ? "firebase" : "local",
     hostId,
     closed: Boolean(raw.closed),
@@ -380,8 +425,9 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
   };
 }
 
-function readLocalRoom(code: string): RoomState | null {
+function readLocalRoom(codeInput: string): RoomState | null {
   if (typeof window === "undefined") return null;
+  const code = normalizeRoomCode(codeInput);
   try {
     const raw = window.localStorage.getItem(`${LOCAL_STORAGE_PREFIX}${code}`);
     if (!raw) return null;
@@ -393,14 +439,16 @@ function readLocalRoom(code: string): RoomState | null {
 
 function writeLocalRoom(room: RoomState): void {
   if (typeof window === "undefined") return;
+  const normalizedCode = normalizeRoomCode(room.code);
+  const payload = normalizedCode === room.code ? room : { ...room, code: normalizedCode };
   try {
     window.localStorage.setItem(
-      `${LOCAL_STORAGE_PREFIX}${room.code}`,
-      JSON.stringify(room)
+      `${LOCAL_STORAGE_PREFIX}${normalizedCode}`,
+      JSON.stringify(payload)
     );
     if ("BroadcastChannel" in window) {
       const channel = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
-      channel.postMessage({ type: "room-update", code: room.code, room });
+      channel.postMessage({ type: "room-update", code: normalizedCode, room: payload });
       channel.close();
     }
   } catch {
@@ -474,12 +522,31 @@ export async function createRoom(
   if (db) {
     try {
       const ref = doc(db, "rooms", code);
-      await setDoc(ref, initialRoom);
+      await setDoc(ref, initialRoom, { merge: true });
+      const hostPresenceRef = doc(db, "rooms", code, "presence", playerId);
+      await setDoc(
+        hostPresenceRef,
+        {
+          playerId,
+          position: [0, 1.68, -0.65],
+          velocity: [0, 0],
+          rotationY: 0,
+          moving: false,
+          micMuted: false,
+          heldItem: { type: "none", count: 0, addons: [] },
+          cupAddons: [],
+          tool: "none",
+          equippedGearId: null,
+          pickNonce: 0,
+          online: true,
+          lastSeen: now,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
       return { ok: true, room: initialRoom };
-    } catch {
-      const fallbackRoom: RoomState = { ...initialRoom, mode: "local" };
-      writeLocalRoom(fallbackRoom);
-      return { ok: true, room: fallbackRoom };
+    } catch (err) {
+      return { ok: false, error: mapFirestoreRoomError(err, "create") };
     }
   }
 
@@ -507,9 +574,9 @@ export async function joinRoom(
   playerId: string,
   playerName: string
 ): Promise<RoomActionResult> {
-  const code = codeInput.replace(/\D/g, "").slice(0, 4);
-  if (code.length !== 4) {
-    return { ok: false, error: "أدخل رمز غرفة مكون من 4 أرقام." };
+  const code = normalizeRoomCode(codeInput);
+  if (code.length < 4) {
+    return { ok: false, error: "أدخل رمز غرفة صحيح (4 خانات على الأقل)." };
   }
 
   const now = Date.now();
@@ -523,12 +590,15 @@ export async function joinRoom(
           throw new Error("NOT_FOUND");
         }
         const data = normalizeRoom(snap.data() as Partial<RoomState>);
+        if (data.closed) {
+          throw new Error("ROOM_CLOSED");
+        }
         if (data.kickedPlayerIds?.includes(playerId)) {
           throw new Error("PLAYER_KICKED");
         }
 
-        // Prune stale players during join and keep the room alive, transferring host if needed
-        const activePlayers = data.players.filter((p) => !isPlayerStale(p, now));
+        // Do NOT reject or drop existing players / host on delayed first heartbeat or temporary online: false
+        const activePlayers = [...data.players];
 
         const existingIdx = activePlayers.findIndex((p) => p.id === playerId);
         if (existingIdx === -1) {
@@ -547,6 +617,7 @@ export async function joinRoom(
         } else {
           activePlayers[existingIdx] = {
             ...activePlayers[existingIdx],
+            name: playerName.trim() || activePlayers[existingIdx].name,
             lastSeen: now,
             online: true,
             kicked: false,
@@ -555,73 +626,62 @@ export async function joinRoom(
         const nextHostId = pickNextHostId(activePlayers, data.hostId);
         const nextRoom: RoomState = {
           ...data,
+          code,
           mode: "firebase",
           closed: false,
           hostId: nextHostId,
           players: activePlayers,
           updatedAt: now,
         };
-        tx.set(ref, nextRoom);
+        tx.set(ref, nextRoom, { merge: true });
         return nextRoom;
       });
+
+      // Immediately create/merge the joining player's presence document
+      const presenceRef = doc(db, "rooms", code, "presence", playerId);
+      await setDoc(
+        presenceRef,
+        {
+          playerId,
+          position: [1.2, 1.68, -0.65],
+          velocity: [0, 0],
+          rotationY: 0,
+          moving: false,
+          micMuted: false,
+          heldItem: { type: "none", count: 0, addons: [] },
+          cupAddons: [],
+          tool: "none",
+          equippedGearId: null,
+          pickNonce: 0,
+          online: true,
+          lastSeen: now,
+          kicked: false,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+
       return { ok: true, room: updated };
     } catch (err) {
-      if (err instanceof Error && err.message === "NOT_FOUND") {
-        return { ok: false, error: "لم يتم العثور على غرفة بهذا الرمز." };
-      }
-      if (err instanceof Error && err.message === "PLAYER_KICKED") {
-        return { ok: false, error: "تم طردك من هذه الغرفة بواسطة المضيف." };
-      }
-      if (err instanceof Error && err.message === "ROOM_FULL") {
-        return { ok: false, error: "الغرفة ممتلئة (الحد الأقصى 3 لاعبين)." };
-      }
+      // Never silently fall back to a local demo room when Firebase is configured
+      return { ok: false, error: mapFirestoreRoomError(err, "join") };
     }
   }
 
   const existing = readLocalRoom(code);
   if (!existing) {
-    const demoRoom: RoomState = {
-      code,
-      mode: "local",
-      hostId: playerId,
-      closed: false,
-      kickedPlayerIds: [],
-      processedTxIds: [],
-      activeBranchId: DEFAULT_ACTIVE_BRANCH_ID,
-      timeOfDay: "day",
-      tableLightingOwned: false,
-      seatingOwned: false,
-      seatingLevel: 0,
-      addonStock: createInitialAddonStock(),
-      sharedBalance: 0,
-      cupsServed: 0,
-      lemonPileCount: INITIAL_LEMON_PILE,
-      ownedUpgrades: [],
-      purchasedGear: {},
-      kioskLevel: 1,
-      branches: createInitialBranches(),
-      players: [
-        {
-          id: playerId,
-          name: playerName.trim() || "بائع الليمون 1",
-          color: PLAYER_COLORS[0],
-          joinedAt: now,
-          lastSeen: now,
-          online: true,
-          kicked: false,
-        },
-      ],
-      updatedAt: now,
-    };
-    writeLocalRoom(demoRoom);
-    return { ok: true, room: demoRoom };
+    return { ok: false, error: "رمز الغرفة غير موجود محلياً. أنشئ غرفة أولاً أو تحقق من الرمز." };
+  }
+
+  if (existing.closed) {
+    return { ok: false, error: "الغرفة مغلقة حالياً ولا يمكن الانضمام إليها." };
   }
 
   if (existing.kickedPlayerIds?.includes(playerId)) {
     return { ok: false, error: "تم طردك من هذه الغرفة بواسطة المضيف." };
   }
 
-  const activePlayers = existing.players.filter((p) => !isPlayerStale(p, now));
+  const activePlayers = [...existing.players];
 
   const existingIdx = activePlayers.findIndex((p) => p.id === playerId);
   if (existingIdx === -1) {
@@ -648,6 +708,7 @@ export async function joinRoom(
 
   const nextRoom: RoomState = {
     ...existing,
+    code,
     closed: false,
     hostId: pickNextHostId(activePlayers, existing.hostId),
     players: activePlayers,
@@ -658,10 +719,11 @@ export async function joinRoom(
 }
 
 export async function leaveRoom(
-  code: string,
+  codeInput: string,
   playerId: string,
   mode: "firebase" | "local"
 ): Promise<void> {
+  const code = normalizeRoomCode(codeInput);
   const now = Date.now();
   if (mode === "firebase") {
     const db = getFirebaseDb();
@@ -710,12 +772,13 @@ export async function leaveRoom(
 }
 
 export async function kickPlayerFromRoom(
-  code: string,
+  codeInput: string,
   mode: "firebase" | "local",
   hostId: string,
   targetPlayerId: string
 ): Promise<boolean> {
   if (!targetPlayerId || targetPlayerId === hostId) return false;
+  const code = normalizeRoomCode(codeInput);
   const now = Date.now();
 
   if (mode === "firebase") {
@@ -776,11 +839,12 @@ export async function kickPlayerFromRoom(
 }
 
 export async function sendPlayerHeartbeat(
-  code: string,
+  codeInput: string,
   mode: "firebase" | "local",
   playerId: string,
   online: boolean
 ): Promise<void> {
+  const code = normalizeRoomCode(codeInput);
   const now = Date.now();
   if (mode === "firebase") {
     const db = getFirebaseDb();
@@ -840,9 +904,10 @@ export async function sendPlayerHeartbeat(
 }
 
 export async function pruneStalePlayers(
-  code: string,
+  codeInput: string,
   mode: "firebase" | "local"
 ): Promise<void> {
+  const code = normalizeRoomCode(codeInput);
   const now = Date.now();
   if (mode === "firebase") {
     const db = getFirebaseDb();
@@ -912,10 +977,11 @@ export async function pruneStalePlayers(
  * never closing the room for remaining players.
  */
 export function signalImmediateExit(
-  code: string,
+  codeInput: string,
   mode: "firebase" | "local",
   playerId: string
 ): void {
+  const code = normalizeRoomCode(codeInput);
   void leaveRoom(code, playerId, mode);
 
   if (mode === "firebase" && typeof fetch === "function") {
@@ -1126,10 +1192,12 @@ export async function syncRoomProgress(
 }
 
 export function subscribeToRoom(
-  code: string,
+  codeInput: string,
   mode: "firebase" | "local",
-  onUpdate: (room: RoomState) => void
+  onUpdate: (room: RoomState) => void,
+  onError?: (errorMessage: string) => void
 ): () => void {
+  const code = normalizeRoomCode(codeInput);
   if (mode === "firebase") {
     const db = getFirebaseDb();
     if (db) {
@@ -1140,12 +1208,13 @@ export function subscribeToRoom(
           if (snap.exists()) {
             onUpdate({
               ...normalizeRoom(snap.data() as Partial<RoomState>),
+              code,
               mode: "firebase",
             });
           }
         },
-        () => {
-          // Ignore transient listener errors
+        (err) => {
+          onError?.(mapFirestoreRoomError(err, "join"));
         }
       );
       return unsub;
@@ -1185,8 +1254,123 @@ export function subscribeToRoom(
   };
 }
 
+/**
+ * Starts the live room `onSnapshot` listener and awaits the first confirmed snapshot
+ * BEFORE the caller announces join success (surfacing permission-denied / not-found / closed).
+ */
+export function connectRoomListener(
+  codeInput: string,
+  mode: "firebase" | "local",
+  onUpdate: (room: RoomState) => void,
+  timeoutMs = 8000
+): Promise<
+  | { ok: true; room: RoomState; unsubscribe: () => void }
+  | { ok: false; error: string }
+> {
+  const code = normalizeRoomCode(codeInput);
+
+  if (mode === "firebase") {
+    const db = getFirebaseDb();
+    if (!db) {
+      return Promise.resolve({
+        ok: false,
+        error: "خدمة Firebase غير مهيأة على هذا الجهاز.",
+      });
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const ref = doc(db, "rooms", code);
+
+      const timer =
+        typeof window !== "undefined"
+          ? window.setTimeout(() => {
+              if (settled) return;
+              settled = true;
+              unsub();
+              resolve({
+                ok: false,
+                error: "انتهت مهلة الاتصال بغرفة Firestore. تحقق من الشبكة وحاول مجدداً.",
+              });
+            }, timeoutMs)
+          : null;
+
+      const clearTimer = () => {
+        if (timer !== null && typeof window !== "undefined") {
+          window.clearTimeout(timer);
+        }
+      };
+
+      const unsub: Unsubscribe = onSnapshot(
+        ref,
+        (snap) => {
+          if (!snap.exists()) {
+            if (!settled) {
+              settled = true;
+              clearTimer();
+              unsub();
+              resolve({
+                ok: false,
+                error: "رمز الغرفة غير موجود. تأكد من الرمز وحاول مرة أخرى.",
+              });
+            }
+            return;
+          }
+
+          const liveRoom: RoomState = {
+            ...normalizeRoom(snap.data() as Partial<RoomState>),
+            code,
+            mode: "firebase",
+          };
+
+          if (!settled) {
+            settled = true;
+            clearTimer();
+            if (liveRoom.closed) {
+              unsub();
+              resolve({
+                ok: false,
+                error: "الغرفة مغلقة حالياً ولا يمكن الانضمام إليها.",
+              });
+              return;
+            }
+            resolve({ ok: true, room: liveRoom, unsubscribe: unsub });
+            return;
+          }
+
+          onUpdate(liveRoom);
+        },
+        (err) => {
+          if (!settled) {
+            settled = true;
+            clearTimer();
+            unsub();
+            resolve({ ok: false, error: mapFirestoreRoomError(err, "join") });
+          }
+        }
+      );
+    });
+  }
+
+  const localRoom = readLocalRoom(code);
+  if (!localRoom) {
+    return Promise.resolve({
+      ok: false,
+      error: "رمز الغرفة غير موجود محلياً.",
+    });
+  }
+  if (localRoom.closed) {
+    return Promise.resolve({
+      ok: false,
+      error: "الغرفة مغلقة حالياً ولا يمكن الانضمام إليها.",
+    });
+  }
+  const unsubscribe = subscribeToRoom(code, "local", onUpdate);
+  return Promise.resolve({ ok: true, room: localRoom, unsubscribe });
+}
+
 export async function updatePlayerPresence(
-  code: string,
+  codeInput: string,
   mode: "firebase" | "local",
   playerId: string,
   position: [number, number, number],
@@ -1199,7 +1383,9 @@ export async function updatePlayerPresence(
   pickNonce: number,
   equippedGearId: ShopItemId | null = null
 ): Promise<void> {
+  const code = normalizeRoomCode(codeInput);
   const now = Date.now();
+  const normalizedAddons = normalizeAddonList(heldItem.addons);
   const payload: PlayerPresencePayload = {
     playerId,
     position: [
@@ -1217,8 +1403,9 @@ export async function updatePlayerPresence(
     heldItem: {
       type: heldItem.type,
       count: heldItem.count,
-      addons: normalizeAddonList(heldItem.addons),
+      addons: normalizedAddons,
     },
+    cupAddons: heldItem.type === "lemonade_cup" ? normalizedAddons : [],
     tool,
     equippedGearId,
     pickNonce,
@@ -1252,12 +1439,13 @@ export async function updatePlayerPresence(
 }
 
 export function subscribeRoomPresence(
-  code: string,
+  codeInput: string,
   mode: "firebase" | "local",
   localPlayerId: string,
   onPresence: (payload: PlayerPresencePayload) => void,
   onLocalKicked?: () => void
 ): () => void {
+  const code = normalizeRoomCode(codeInput);
   const handle = (raw: PlayerPresencePayload) => {
     if (!raw || !raw.playerId || raw.playerId === CARRIER_PRESENCE_DOC_ID) return;
     if (raw.playerId === localPlayerId) {
@@ -1269,6 +1457,7 @@ export function subscribeRoomPresence(
     const velocity: [number, number] = Array.isArray(raw.velocity)
       ? [raw.velocity[0] ?? 0, raw.velocity[1] ?? 0]
       : [0, 0];
+    const resolvedAddons = normalizeAddonList(raw.cupAddons ?? raw.heldItem?.addons);
     onPresence({
       ...raw,
       velocity,
@@ -1277,9 +1466,10 @@ export function subscribeRoomPresence(
         ? {
             type: raw.heldItem.type,
             count: raw.heldItem.count,
-            addons: normalizeAddonList(raw.heldItem.addons),
+            addons: resolvedAddons,
           }
         : { type: "none", count: 0, addons: [] },
+      cupAddons: resolvedAddons,
       tool: raw.tool ?? "none",
       equippedGearId: raw.equippedGearId ?? null,
       pickNonce: typeof raw.pickNonce === "number" ? raw.pickNonce : 0,
@@ -1328,10 +1518,11 @@ export function subscribeRoomPresence(
 }
 
 export async function updateCarrierWorkerState(
-  code: string,
+  codeInput: string,
   mode: "firebase" | "local",
   payload: CarrierWorkerSyncPayload
 ): Promise<void> {
+  const code = normalizeRoomCode(codeInput);
   const normalized: CarrierWorkerSyncPayload = {
     enabled: Boolean(payload.enabled),
     phase: payload.phase,
@@ -1374,10 +1565,11 @@ export async function updateCarrierWorkerState(
 }
 
 export function subscribeCarrierWorkerState(
-  code: string,
+  codeInput: string,
   mode: "firebase" | "local",
   onCarrier: (payload: CarrierWorkerSyncPayload) => void
 ): () => void {
+  const code = normalizeRoomCode(codeInput);
   const handle = (raw: Partial<CarrierWorkerSyncPayload>) => {
     if (!raw || !Array.isArray(raw.position)) return;
     onCarrier({
@@ -1432,10 +1624,11 @@ export function subscribeCarrierWorkerState(
 }
 
 export async function sendVoiceSignal(
-  code: string,
+  codeInput: string,
   mode: "firebase" | "local",
   signal: VoiceSignalMessage
 ): Promise<void> {
+  const code = normalizeRoomCode(codeInput);
   if (mode === "firebase") {
     const db = getFirebaseDb();
     if (db) {
@@ -1461,11 +1654,12 @@ export async function sendVoiceSignal(
 }
 
 export function subscribeVoiceSignals(
-  code: string,
+  codeInput: string,
   mode: "firebase" | "local",
   localPlayerId: string,
   onSignal: (signal: VoiceSignalMessage) => void
 ): () => void {
+  const code = normalizeRoomCode(codeInput);
   const seenIds = new Set<string>();
   const startedAt = Date.now() - 3000;
 

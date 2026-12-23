@@ -135,6 +135,7 @@ export type StationId =
   | "cutting_board"
   | "juicer"
   | "cups_station"
+  | "addons_station"
   | "customer"
   | "shop_corner"
   | "gear_table"
@@ -160,6 +161,7 @@ export interface InteractTarget {
   customerId?: string;
   droppedItemId?: string;
   gearItemId?: ShopItemId;
+  addonId?: JuiceAddonId;
 }
 
 export interface PrepStationState {

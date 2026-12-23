@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { isFirebaseConfigured } from "@/lib/firebase";
+import { normalizeRoomCode } from "@/lib/roomService";
 import { MAX_ROOM_PLAYERS, getBranchDef } from "@/lib/shopCatalog";
 import type { NearbyVoicePeer, RoomState, VoiceStatus } from "@/types/game";
 
@@ -27,7 +28,7 @@ interface RoomModalProps {
   onRetryMic: () => void;
   onProximityRangeChange: (range: number) => void;
   onToggleLoopbackTest: () => void;
-  onCreateRoom: () => Promise<void>;
+  onCreateRoom: () => Promise<string | null>;
   onJoinRoom: (code: string) => Promise<string | null>;
   onLeaveRoom: () => Promise<void>;
   onKickPlayer: (targetPlayerId: string) => Promise<void>;
@@ -101,7 +102,8 @@ export function RoomModal({
     onDismissExitNotice();
     setBusy(true);
     try {
-      await onCreateRoom();
+      const errMsg = await onCreateRoom();
+      if (errMsg) setError(errMsg);
     } finally {
       setBusy(false);
     }
@@ -111,9 +113,14 @@ export function RoomModal({
     e.preventDefault();
     setError(null);
     onDismissExitNotice();
+    const normalized = normalizeRoomCode(joinCode);
+    if (normalized.length < 4) {
+      setError("أدخل رمز غرفة صحيح (4 خانات على الأقل).");
+      return;
+    }
     setBusy(true);
     try {
-      const errMsg = await onJoinRoom(joinCode);
+      const errMsg = await onJoinRoom(normalized);
       if (errMsg) setError(errMsg);
       else setJoinCode("");
     } finally {
@@ -449,21 +456,21 @@ export function RoomModal({
               <form onSubmit={handleJoin} className="flex gap-2">
                 <input
                   type="text"
-                  inputMode="numeric"
-                  maxLength={4}
+                  autoCapitalize="characters"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  maxLength={8}
                   value={joinCode}
-                  onChange={(e) =>
-                    setJoinCode(e.target.value.replace(/\D/g, "").slice(0, 4))
-                  }
-                  placeholder="رمز من 4 أرقام (مثلاً 4821)"
-                  className="flex-1 rounded-xl border-2 border-slate-200 px-3.5 py-2.5 text-center font-mono text-base font-black tracking-widest text-slate-900 outline-none focus:border-sky-500"
+                  onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                  placeholder="أدخل رمز الغرفة (مثلاً 4821)"
+                  className="flex-1 rounded-xl border-2 border-slate-200 px-3.5 py-2.5 text-center font-mono text-base font-black tracking-widest text-slate-900 uppercase outline-none focus:border-sky-500"
                 />
                 <button
                   type="submit"
-                  disabled={busy || joinCode.length !== 4}
+                  disabled={busy || normalizeRoomCode(joinCode).length < 4}
                   className="cursor-pointer rounded-xl bg-sky-600 px-5 py-2.5 text-sm font-black text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
                 >
-                  انضمام
+                  {busy ? "جاري..." : "انضمام"}
                 </button>
               </form>
 

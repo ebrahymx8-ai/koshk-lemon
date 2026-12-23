@@ -103,6 +103,10 @@ function getTouchInteractLabel(target: InteractTarget | null): {
       return { icon: "🫗", text: "عصر" };
     case "cups_station":
       return { icon: "🥤", text: "صب" };
+    case "addons_station": {
+      const icon = target.addonId ? getJuiceAddonDef(target.addonId).icon : "🧊";
+      return { icon, text: "إضافة" };
+    }
     case "customer":
       return { icon: "🤝", text: "تسليم" };
     case "shop_corner":
@@ -1025,6 +1029,26 @@ export function GameHUD({
           showMobileControls ? "items-center" : "items-start"
         }`}
       >
+        {/* Aimed Add-ons Table Station Prompt (bottom-aligned, keeps center crosshair clean) */}
+        {!roundEnded &&
+          !uiModalOpen &&
+          !isMenuVisible &&
+          interactTarget?.station === "addons_station" && (
+            <div className="pointer-events-none flex flex-wrap items-center gap-1.5 rounded-2xl border-2 border-sky-300 bg-slate-900/85 px-3 py-1.5 text-xs font-black text-white shadow-lg backdrop-blur-xs">
+              <span>{interactTarget.label}</span>
+              {interactTarget.sublabel && (
+                <span className="text-[11px] font-bold text-sky-200">
+                  • {interactTarget.sublabel}
+                </span>
+              )}
+              {interactTarget.canInteract && !showMobileControls && (
+                <kbd className="rounded bg-white/20 px-1.5 py-0.5 font-mono text-[10px]">
+                  E
+                </kbd>
+              )}
+            </div>
+          )}
+
         {/* Aimed Customer's Requested Add-ons Tag (bottom-aligned, keeps center crosshair clean) */}
         {!roundEnded &&
           !uiModalOpen &&

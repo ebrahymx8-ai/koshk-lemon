@@ -115,7 +115,7 @@ function RemotePlayerAvatar({
       anim.speed = visualSpeed;
       anim.heldType = live.heldItem?.type ?? "none";
       anim.heldCount = live.heldItem?.count ?? 0;
-      const addons = live.heldItem?.addons;
+      const addons = live.cupAddons ?? live.heldItem?.addons;
       let mask = 0;
       if (Array.isArray(addons)) {
         if (addons.includes("ice")) mask |= 1;

@@ -37,12 +37,14 @@ import {
   applyRoomEconomyTransaction,
   clampIconScale,
   clearLocalSave,
+  connectRoomListener,
   createLocalPlayerId,
   createRoom,
   joinRoom,
   kickPlayerFromRoom,
   leaveRoom,
   normalizePurchasedGear,
+  normalizeRoomCode,
   pruneStalePlayers,
   readLocalSave,
   readTouchScaleSettings,
@@ -271,6 +273,11 @@ export function KoshkLemonGame() {
   const [roomExitNotice, setRoomExitNotice] = useState<RoomExitNotice | null>(null);
   const roomRef = useRef<RoomState | null>(null);
   const voluntaryLeaveRef = useRef<boolean>(false);
+  const activeRoomSubRef = useRef<{
+    code: string;
+    mode: "firebase" | "local";
+    unsubscribe: () => void;
+  } | null>(null);
   // Idempotency guards: prevent duplicate credits on double-clicks, retries, or Firestore snapshots
   const localProcessedTxRef = useRef<Set<string>>(new Set());
   const servedCustomerIdsRef = useRef<Set<string>>(new Set());
@@ -433,6 +440,10 @@ export function KoshkLemonGame() {
   const forceExitRoom = useCallback(
     (notice: RoomExitNotice) => {
       if (!roomRef.current) return;
+      if (activeRoomSubRef.current) {
+        activeRoomSubRef.current.unsubscribe();
+        activeRoomSubRef.current = null;
+      }
       roomRef.current = null;
       remotePresenceRef.current.clear();
       setRoom(null);
@@ -453,15 +464,20 @@ export function KoshkLemonGame() {
     [muted, pushToast]
   );
 
-  // Subscribe to room updates when inside a room (keeps room alive on host transfer; only evicts kicked player)
-  useEffect(() => {
-    if (!room?.code) return;
-    const unsubscribe = subscribeToRoom(room.code, room.mode, (updated) => {
-      if (
-        localPlayerId &&
-        (updated.kickedPlayerIds?.includes(localPlayerId) ||
-          !updated.players.some((p) => p.id === localPlayerId))
-      ) {
+  // Unified live room snapshot handler (shared by pre-join connectRoomListener and fallback subscribeToRoom)
+  const applyIncomingRoomSnapshot = useCallback(
+    (updated: RoomState) => {
+      const myId = getPlayerId();
+      if (updated.closed) {
+        if (!voluntaryLeaveRef.current) {
+          forceExitRoom({
+            tone: "closed",
+            message: "الغرفة مغلقة حالياً.",
+          });
+        }
+        return;
+      }
+      if (myId && updated.kickedPlayerIds?.includes(myId)) {
         if (!voluntaryLeaveRef.current) {
           forceExitRoom({
             tone: "kicked",
@@ -472,11 +488,7 @@ export function KoshkLemonGame() {
       }
 
       const prevHostId = roomRef.current?.hostId;
-      if (
-        prevHostId &&
-        prevHostId !== localPlayerId &&
-        updated.hostId === localPlayerId
-      ) {
+      if (prevHostId && prevHostId !== myId && updated.hostId === myId) {
         pushToast("👑 أصبحت الآن مضيف الغرفة!", "gold");
       }
 
@@ -492,9 +504,64 @@ export function KoshkLemonGame() {
       setTimeOfDay(updated.timeOfDay);
       setAddonStock(updated.addonStock);
       setBranches(updated.branches);
+    },
+    [getPlayerId, forceExitRoom, pushToast]
+  );
+
+  const applyIncomingRoomSnapshotRef = useRef(applyIncomingRoomSnapshot);
+  useEffect(() => {
+    applyIncomingRoomSnapshotRef.current = applyIncomingRoomSnapshot;
+  }, [applyIncomingRoomSnapshot]);
+
+  // Keep room subscription alive (reusing pre-attached onSnapshot listener created during join/create)
+  useEffect(() => {
+    if (!room?.code) {
+      if (activeRoomSubRef.current) {
+        activeRoomSubRef.current.unsubscribe();
+        activeRoomSubRef.current = null;
+      }
+      return;
+    }
+
+    const normalized = normalizeRoomCode(room.code);
+    if (
+      activeRoomSubRef.current &&
+      activeRoomSubRef.current.code === normalized &&
+      activeRoomSubRef.current.mode === room.mode
+    ) {
+      return () => {
+        if (
+          activeRoomSubRef.current &&
+          activeRoomSubRef.current.code === normalized &&
+          activeRoomSubRef.current.mode === room.mode
+        ) {
+          activeRoomSubRef.current.unsubscribe();
+          activeRoomSubRef.current = null;
+        }
+      };
+    }
+
+    if (activeRoomSubRef.current) {
+      activeRoomSubRef.current.unsubscribe();
+      activeRoomSubRef.current = null;
+    }
+
+    const unsubscribe = subscribeToRoom(normalized, room.mode, (updated) => {
+      applyIncomingRoomSnapshotRef.current(updated);
     });
-    return unsubscribe;
-  }, [room?.code, room?.mode, localPlayerId, forceExitRoom, pushToast]);
+    activeRoomSubRef.current = { code: normalized, mode: room.mode, unsubscribe };
+
+    return () => {
+      if (
+        activeRoomSubRef.current &&
+        activeRoomSubRef.current.code === normalized &&
+        activeRoomSubRef.current.mode === room.mode
+      ) {
+        activeRoomSubRef.current.unsubscribe();
+        activeRoomSubRef.current = null;
+      }
+    };
+  }, [room?.code, room?.mode]);
 
   // Room heartbeat (every 12s), stale player pruning & host transfer (35s), and immediate exit signals on unload/visibility
   useEffect(() => {
@@ -1512,7 +1579,7 @@ export function KoshkLemonGame() {
           return {
             station: "cups_station",
             label: "تحمل كوب عصير جاهز بالفعل!",
-            sublabel: "سلّمه لأحد الزبائن المنتظرين أمام الكشك",
+            sublabel: "توجه لطاولة الإضافات أو سلّمه لأحد الزبائن أمام الكشك",
             canInteract: false,
           };
         }
@@ -1536,6 +1603,48 @@ export function KoshkLemonGame() {
           station: "cups_station",
           label: "الأكواب الجاهزة",
           sublabel: "اعصر ليموناً في الوعاء أولاً لصب كوب",
+          canInteract: false,
+        };
+      }
+
+      case "addons_station": {
+        const addonId = aimHit.addonId;
+        if (!addonId) return null;
+        const def = getJuiceAddonDef(addonId);
+        const stock = addonStock[addonId] ?? 0;
+        if (heldItem.type === "lemonade_cup") {
+          const alreadyAdded = Boolean(heldItem.addons?.includes(addonId));
+          if (alreadyAdded) {
+            return {
+              station: "addons_station",
+              addonId,
+              label: `إزالة ${def.icon} ${def.name} من الكوب`,
+              sublabel: `طاولة الإضافات • المخزون: ${stock}`,
+              canInteract: true,
+            };
+          }
+          if (stock <= 0) {
+            return {
+              station: "addons_station",
+              addonId,
+              label: `نفد مخزون ${def.icon} ${def.name}`,
+              sublabel: "اشترِ تعبئة من المتجر ← إضافات العصير",
+              canInteract: false,
+            };
+          }
+          return {
+            station: "addons_station",
+            addonId,
+            label: `إضافة ${def.icon} ${def.name} إلى الكوب`,
+            sublabel: `المخزون: ${stock} • +${def.orderPriceBonus} ريال`,
+            canInteract: true,
+          };
+        }
+        return {
+          station: "addons_station",
+          addonId,
+          label: `طاولة الإضافات: ${def.icon} ${def.name} (${stock})`,
+          sublabel: "صبّ كوب عصير من الأكواب أولاً ثم أضف المكوّن هنا",
           canInteract: false,
         };
       }
@@ -1629,6 +1738,7 @@ export function KoshkLemonGame() {
     maxPitcherMl,
     juicePerLemonMl,
     cupSellPrice,
+    addonStock,
     customers,
     balance,
   ]);
@@ -1777,7 +1887,14 @@ export function KoshkLemonGame() {
         setHeldItem({ type: "lemonade_cup", count: 1, addons: [] });
         setPourAnimNonce((n) => n + 1);
         playGameSound("pour", muted);
-        pushToast("🥤 كوب جاهز! أضف الإضافات المطلوبة (1-4) ثم سلّمه", "lemon");
+        pushToast("🥤 كوب جاهز! توجه لطاولة الإضافات أو (1-4) ثم سلّمه", "lemon");
+        break;
+      }
+
+      case "addons_station": {
+        if (!interactTarget.addonId) return;
+        setPickAnimNonce((n) => n + 1);
+        handleToggleCupAddon(interactTarget.addonId);
         break;
       }
 
@@ -1945,6 +2062,7 @@ export function KoshkLemonGame() {
     customers,
     activeBranchId,
     cupSellPrice,
+    handleToggleCupAddon,
     syncIfInRoom,
     commitEconomyTransaction,
   ]);
@@ -2225,8 +2343,8 @@ export function KoshkLemonGame() {
     pushToast("🔄 تمت إعادة الضبط إلى البداية (0 ريال)", "info");
   }, [pushToast, syncIfInRoom]);
 
-  // Room handlers
-  const handleCreateRoom = useCallback(async () => {
+  // Room handlers (attach & confirm live onSnapshot listener BEFORE declaring join/create success)
+  const handleCreateRoom = useCallback(async (): Promise<string | null> => {
     voluntaryLeaveRef.current = false;
     setRoomExitNotice(null);
     const res = await createRoom(getPlayerId(), playerName, {
@@ -2242,10 +2360,30 @@ export function KoshkLemonGame() {
       addonStock,
       branches,
     });
-    if (res.ok && res.room) {
-      setRoom(res.room);
-      pushToast(`👥 تم إنشاء الغرفة #${res.room.code}`, "info");
+    if (!res.ok || !res.room) {
+      return res.error ?? "تعذّر إنشاء الغرفة.";
     }
+
+    const subRes = await connectRoomListener(
+      res.room.code,
+      res.room.mode,
+      (updated) => applyIncomingRoomSnapshotRef.current(updated)
+    );
+    if (!subRes.ok) {
+      return subRes.error;
+    }
+
+    if (activeRoomSubRef.current) {
+      activeRoomSubRef.current.unsubscribe();
+    }
+    activeRoomSubRef.current = {
+      code: subRes.room.code,
+      mode: subRes.room.mode,
+      unsubscribe: subRes.unsubscribe,
+    };
+    setRoom(subRes.room);
+    pushToast(`👥 تم إنشاء الغرفة #${subRes.room.code}`, "info");
+    return null;
   }, [
     getPlayerId,
     playerName,
@@ -2267,23 +2405,45 @@ export function KoshkLemonGame() {
     async (code: string): Promise<string | null> => {
       voluntaryLeaveRef.current = false;
       setRoomExitNotice(null);
-      const res = await joinRoom(code, getPlayerId(), playerName);
+      const normalized = normalizeRoomCode(code);
+      const res = await joinRoom(normalized, getPlayerId(), playerName);
       if (!res.ok || !res.room) {
         return res.error ?? "تعذّر الانضمام للغرفة.";
       }
-      setRoom(res.room);
-      setBalance(res.room.sharedBalance);
-      setCupsServed(res.room.cupsServed);
-      setLemonPileCount(res.room.lemonPileCount);
-      setOwnedUpgrades(res.room.ownedUpgrades);
-      setPurchasedGear(res.room.purchasedGear);
-      setKioskLevel(res.room.kioskLevel);
-      setActiveBranchId(res.room.activeBranchId);
-      setCarrierEnabled(Boolean(res.room.carrierEnabled));
-      setTimeOfDay(res.room.timeOfDay);
-      setAddonStock(res.room.addonStock);
-      setBranches(res.room.branches);
-      pushToast(`👥 انضممت إلى الغرفة #${res.room.code}`, "info");
+
+      // Attach live onSnapshot listener & confirm initial room snapshot BEFORE announcing join success
+      const subRes = await connectRoomListener(
+        res.room.code,
+        res.room.mode,
+        (updated) => applyIncomingRoomSnapshotRef.current(updated)
+      );
+      if (!subRes.ok) {
+        return subRes.error;
+      }
+
+      if (activeRoomSubRef.current) {
+        activeRoomSubRef.current.unsubscribe();
+      }
+      activeRoomSubRef.current = {
+        code: subRes.room.code,
+        mode: subRes.room.mode,
+        unsubscribe: subRes.unsubscribe,
+      };
+
+      const liveRoom = subRes.room;
+      setRoom(liveRoom);
+      setBalance(liveRoom.sharedBalance);
+      setCupsServed(liveRoom.cupsServed);
+      setLemonPileCount(liveRoom.lemonPileCount);
+      setOwnedUpgrades(liveRoom.ownedUpgrades);
+      setPurchasedGear(liveRoom.purchasedGear);
+      setKioskLevel(liveRoom.kioskLevel);
+      setActiveBranchId(liveRoom.activeBranchId);
+      setCarrierEnabled(Boolean(liveRoom.carrierEnabled));
+      setTimeOfDay(liveRoom.timeOfDay);
+      setAddonStock(liveRoom.addonStock);
+      setBranches(liveRoom.branches);
+      pushToast(`👥 انضممت إلى الغرفة #${liveRoom.code}`, "info");
       return null;
     },
     [getPlayerId, playerName, pushToast]
@@ -2292,6 +2452,10 @@ export function KoshkLemonGame() {
   const handleLeaveRoom = useCallback(async () => {
     if (!room) return;
     voluntaryLeaveRef.current = true;
+    if (activeRoomSubRef.current) {
+      activeRoomSubRef.current.unsubscribe();
+      activeRoomSubRef.current = null;
+    }
     await leaveRoom(room.code, getPlayerId(), room.mode);
     setRoom(null);
     pushToast("غادرت الغرفة الجماعية", "info");
@@ -2383,6 +2547,7 @@ export function KoshkLemonGame() {
         ownedUpgrades={ownedUpgrades}
         purchasedGear={purchasedGear}
         equippedGearId={equippedGearId}
+        addonStock={addonStock}
         tableLightingOwned={tableLightingOwned}
         seatingLevel={seatingLevel}
         timeOfDay={timeOfDay}

@@ -1,3 +1,5 @@
+import type { JuiceAddonId } from "@/types/game";
+
 export interface Vec3 {
   x: number;
   y: number;
@@ -20,11 +22,56 @@ export const SHOP_BARN_CENTER: Vec3 = { x: 21, y: 0, z: -20 };
 export const GEAR_TABLE_CENTER: Vec3 = { x: 4.35, y: 0, z: 1.05 };
 export const GEAR_TABLE_TOP_Y = 1.02;
 
+// Dedicated Juice Add-ons Table placed right behind the cups station & next to the kiosk
+export const ADDONS_TABLE_CENTER: Vec3 = { x: 2.65, y: 0, z: -1.95 };
+export const ADDONS_TABLE_TOP_Y = 1.02;
+
+export interface AddonStationSlotSpec {
+  id: JuiceAddonId;
+  localX: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export const ADDON_STATION_SLOTS: ReadonlyArray<AddonStationSlotSpec> = [
+  {
+    id: "ice",
+    localX: -0.75,
+    x: ADDONS_TABLE_CENTER.x - 0.75,
+    y: ADDONS_TABLE_TOP_Y + 0.14,
+    z: ADDONS_TABLE_CENTER.z,
+  },
+  {
+    id: "mint",
+    localX: -0.25,
+    x: ADDONS_TABLE_CENTER.x - 0.25,
+    y: ADDONS_TABLE_TOP_Y + 0.14,
+    z: ADDONS_TABLE_CENTER.z,
+  },
+  {
+    id: "extra_sugar",
+    localX: 0.25,
+    x: ADDONS_TABLE_CENTER.x + 0.25,
+    y: ADDONS_TABLE_TOP_Y + 0.14,
+    z: ADDONS_TABLE_CENTER.z,
+  },
+  {
+    id: "lemon_slice",
+    localX: 0.75,
+    x: ADDONS_TABLE_CENTER.x + 0.75,
+    y: ADDONS_TABLE_TOP_Y + 0.14,
+    z: ADDONS_TABLE_CENTER.z,
+  },
+];
+
 export const STATION_POSITIONS = {
   lemonPile: { x: 0, y: 1.6, z: -22.5 } as Vec3,
   cuttingBoard: { x: -1.25, y: 1.06, z: 1.15 } as Vec3,
   juicer: { x: 0, y: 1.12, z: 1.15 } as Vec3,
   cupsStation: { x: 1.25, y: 1.08, z: 1.15 } as Vec3,
+  // Dedicated Add-ons Station Table next to the kiosk
+  addonsTable: { x: ADDONS_TABLE_CENTER.x, y: 1.08, z: ADDONS_TABLE_CENTER.z } as Vec3,
   // Shop interaction counter inside the distant barn warehouse
   shopCorner: { x: 21, y: 1.35, z: -20.6 } as Vec3,
   // Gear Table right beside the kiosk
@@ -104,6 +151,8 @@ export const WORLD_OBSTACLES: ObstacleBox[] = [
   { minX: -2.45, maxX: 2.45, minZ: 0.58, maxZ: 1.78 },
   // Kiosk Gear Table right next to the kiosk
   { minX: 2.9, maxX: 5.8, minZ: 0.45, maxZ: 1.65 },
+  // Dedicated Juice Add-ons Station Table right behind the cups station
+  { minX: 1.55, maxX: 3.75, minZ: -2.45, maxZ: -1.45 },
   // Giant 100,000-lemon pyramidal mountain ~23.6 units behind the kiosk
   { minX: -2.45, maxX: 2.45, minZ: -24.95, maxZ: -20.05 },
   // Distant Large Barn Warehouse walls (leaves wide open 4.4m doorway at x: 18.8..23.2, z: -15.5)

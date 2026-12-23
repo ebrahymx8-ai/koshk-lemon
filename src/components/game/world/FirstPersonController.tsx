@@ -6,6 +6,7 @@ import { PointerLockControls } from "@react-three/drei";
 import * as THREE from "three";
 import type { PointerLockControls as PointerLockControlsImpl } from "three-stdlib";
 import {
+  ADDON_STATION_SLOTS,
   CUSTOMER_SLOTS,
   PLAYER_SPAWN,
   SEATING_SLOTS,
@@ -20,6 +21,7 @@ import type {
   CustomerOrderInfo,
   DroppedItem,
   HeldItem,
+  JuiceAddonId,
   MobileInputState,
   PurchasedGearMap,
   ShopItemId,
@@ -31,6 +33,7 @@ export interface RawAimHit {
   customerId?: string;
   droppedItemId?: string;
   gearItemId?: ShopItemId;
+  addonId?: JuiceAddonId;
 }
 
 export interface LocalPlayerPose {
@@ -435,6 +438,7 @@ export function FirstPersonController({
     let bestCustomerId: string | undefined;
     let bestDroppedId: string | undefined;
     let bestGearItemId: ShopItemId | undefined;
+    let bestAddonId: JuiceAddonId | undefined;
 
     for (let i = 0; i < STATIC_STATIONS.length; i++) {
       const st = STATIC_STATIONS[i];
@@ -455,6 +459,31 @@ export function FirstPersonController({
         bestCustomerId = undefined;
         bestDroppedId = undefined;
         bestGearItemId = undefined;
+        bestAddonId = undefined;
+      }
+    }
+
+    // Aim at individual ingredient stations on the Dedicated Add-ons Table
+    for (let i = 0; i < ADDON_STATION_SLOTS.length; i++) {
+      const slot = ADDON_STATION_SLOTS[i];
+      toTarget.current.set(
+        slot.x - cam.position.x,
+        slot.y - cam.position.y,
+        slot.z - cam.position.z
+      );
+      const dist = toTarget.current.length();
+      if (dist > 3.8 || dist < 0.1) continue;
+      toTarget.current.divideScalar(dist);
+      const dot = camDir.current.dot(toTarget.current);
+      if (dot < 0.89) continue;
+      const score = dot * 3.35 - dist * 0.22;
+      if (score > bestScore) {
+        bestScore = score;
+        bestStation = "addons_station";
+        bestCustomerId = undefined;
+        bestDroppedId = undefined;
+        bestGearItemId = undefined;
+        bestAddonId = slot.id;
       }
     }
 
@@ -482,6 +511,7 @@ export function FirstPersonController({
           bestCustomerId = undefined;
           bestDroppedId = undefined;
           bestGearItemId = g.itemId;
+          bestAddonId = undefined;
         }
       }
     }
@@ -510,6 +540,7 @@ export function FirstPersonController({
         bestCustomerId = c.id;
         bestDroppedId = undefined;
         bestGearItemId = undefined;
+        bestAddonId = undefined;
       }
     }
 
@@ -532,11 +563,12 @@ export function FirstPersonController({
         bestCustomerId = undefined;
         bestDroppedId = item.id;
         bestGearItemId = undefined;
+        bestAddonId = undefined;
       }
     }
 
     const hitKey = bestStation
-      ? `${bestStation}:${bestCustomerId ?? ""}:${bestDroppedId ?? ""}:${bestGearItemId ?? ""}`
+      ? `${bestStation}:${bestCustomerId ?? ""}:${bestDroppedId ?? ""}:${bestGearItemId ?? ""}:${bestAddonId ?? ""}`
       : "";
     if (hitKey !== lastHitKeyRef.current) {
       lastHitKeyRef.current = hitKey;
@@ -547,6 +579,7 @@ export function FirstPersonController({
               customerId: bestCustomerId,
               droppedItemId: bestDroppedId,
               gearItemId: bestGearItemId,
+              addonId: bestAddonId,
             }
           : null
       );

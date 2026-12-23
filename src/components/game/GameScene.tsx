@@ -7,6 +7,7 @@ import { LemonadeKiosk } from "@/components/game/world/LemonadeKiosk";
 import { LemonCarrierWorker } from "@/components/game/world/LemonCarrierWorker";
 import { ShopBarnWarehouse } from "@/components/game/world/ShopBarnWarehouse";
 import { GearTable } from "@/components/game/world/GearTable";
+import { AddonsTable } from "@/components/game/world/AddonsTable";
 import { CustomerSeatingArea } from "@/components/game/world/CustomerSeatingArea";
 import { TrafficAndCustomers } from "@/components/game/world/TrafficAndCustomers";
 import { DroppedItems } from "@/components/game/world/DroppedItems";
@@ -20,6 +21,7 @@ import {
   type RawAimHit,
 } from "@/components/game/world/FirstPersonController";
 import type {
+  AddonStockMap,
   BranchesMap,
   CarrierWorkerSyncPayload,
   CustomerOrderInfo,
@@ -45,6 +47,7 @@ interface GameSceneProps {
   ownedUpgrades: ShopItemId[];
   purchasedGear: PurchasedGearMap;
   equippedGearId: ShopItemId | null;
+  addonStock: AddonStockMap;
   tableLightingOwned: boolean;
   seatingLevel: number;
   timeOfDay: DayPhase;
@@ -92,6 +95,7 @@ export function GameScene({
   ownedUpgrades,
   purchasedGear,
   equippedGearId,
+  addonStock,
   tableLightingOwned,
   seatingLevel,
   timeOfDay,
@@ -177,6 +181,17 @@ export function GameScene({
           highlightedTable={aimHit?.station === "gear_table"}
           highlightedItemId={
             aimHit?.station === "gear_table_item" ? (aimHit.gearItemId ?? null) : null
+          }
+        />
+
+        {/* Dedicated Juice Add-ons Table right behind the cups station */}
+        <AddonsTable
+          addonStock={addonStock}
+          highlightedAddonId={
+            aimHit?.station === "addons_station" ? (aimHit.addonId ?? null) : null
+          }
+          activeCupAddons={
+            heldItem.type === "lemonade_cup" ? (heldItem.addons ?? []) : []
           }
         />
 
