@@ -329,134 +329,387 @@ export function GameHUD({
         </div>
       </div>
 
-      {/* === SLIDE-OUT / DROPDOWN MENU DRAWER (Isolated Touch & Click Outside to Close) === */}
+      {/* === SLIDE-OUT / DROPDOWN MENU DRAWER (Touch-Scrollable with Pinned Header & Quick Actions Footer) === */}
       {isMenuVisible && (
         <div
           dir="ltr"
-          style={{ touchAction: "none" }}
-          className="pointer-events-auto fixed inset-0 z-40 bg-slate-950/35 backdrop-blur-[1px]"
+          className="pointer-events-auto fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-[1px]"
           onPointerDown={(e) => {
-            e.stopPropagation();
-            setMenuOpen(false);
+            if (e.target === e.currentTarget) {
+              e.stopPropagation();
+              setMenuOpen(false);
+            }
           }}
         >
           <div
             dir="rtl"
             style={{
-              touchAction: "none",
-              top: "calc(4.25rem + env(safe-area-inset-top))",
+              top: "max(0.75rem, env(safe-area-inset-top))",
               left: "max(0.75rem, env(safe-area-inset-left))",
             }}
-            className="fixed z-50 flex max-h-[82vh] w-72 max-w-[calc(100vw-1.5rem)] flex-col gap-3 overflow-y-auto rounded-3xl border-3 border-amber-300 bg-white/96 p-4 text-slate-900 shadow-2xl backdrop-blur-md sm:w-80"
+            className="fixed z-50 flex max-h-[calc(100dvh-1.5rem)] min-h-0 w-[min(21.5rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-3xl border-3 border-amber-300 bg-white/96 text-slate-900 shadow-2xl backdrop-blur-md"
             onPointerDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchMove={(e) => e.stopPropagation()}
           >
-            {/* Menu Header */}
-            <div className="flex items-center justify-between border-b border-amber-200 pb-2.5">
-              <span className="text-base font-black text-slate-900">
+            {/* Pinned Menu Header (never scrolls out of view) */}
+            <div className="flex shrink-0 items-center justify-between border-b border-amber-200 bg-amber-50/90 px-4 py-2.5 [@media(max-height:500px)]:py-2">
+              <span className="text-sm font-black text-slate-900 sm:text-base">
                 🍋 قائمة كشك الليمون
               </span>
               <button
                 type="button"
                 onClick={() => setMenuOpen(false)}
                 aria-label="إغلاق القائمة"
-                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-slate-100 text-sm font-black text-slate-700 transition hover:bg-slate-200 active:scale-95"
+                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-white text-sm font-black text-slate-700 shadow-xs transition hover:bg-slate-100 active:scale-95"
               >
                 ✕
               </button>
             </div>
 
-            {/* Compact Status Bar inside Menu */}
-            <div className="grid grid-cols-2 gap-1.5 rounded-2xl border-2 border-yellow-200 bg-amber-50/90 p-2.5 text-xs font-extrabold text-slate-700">
-              <span className="col-span-2 flex items-center justify-between text-amber-950">
+            {/* Smooth Vertically Scrollable Middle Content (touch-pan-y + overscroll-contain + min-h-0) */}
+            <div
+              style={{
+                touchAction: "pan-y",
+                WebkitOverflowScrolling: "touch",
+              }}
+              className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain px-3.5 py-2.5 pb-4 touch-pan-y [@media(max-height:500px)]:gap-2 [@media(max-height:500px)]:py-2 [@media(max-height:500px)]:pb-5"
+            >
+              {/* Compact Status Bar inside Menu */}
+              <div className="grid shrink-0 grid-cols-2 gap-1 rounded-2xl border-2 border-yellow-200 bg-amber-50/90 p-2 text-[11px] font-extrabold text-slate-700 [@media(max-height:500px)]:gap-0.5 [@media(max-height:500px)]:p-1.5">
+                <span className="col-span-2 flex items-center justify-between text-amber-950">
+                  <span>
+                    {activeBranch.icon} الحي: {activeBranch.name} ({activeBranch.tierLabel})
+                  </span>
+                  <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-black">
+                    {cupSellPrice} ريال/كوب
+                  </span>
+                </span>
+                <span className="col-span-2">
+                  🍋 الجبل: {formatLemonCount(lemonPileCount)} /{" "}
+                  {formatCompactLemonCount(INITIAL_LEMON_PILE)}
+                </span>
                 <span>
-                  {activeBranch.icon} الحي: {activeBranch.name} ({activeBranch.tierLabel})
+                  🫗 الوعاء: {pitcherJuiceMl}/{maxPitcherMl} مل
                 </span>
-                <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-black">
-                  {cupSellPrice} ريال/كوب
+                <span>⛺ كشك {kioskLevel}</span>
+                <span>🥤 مباع: {cupsServed}</span>
+                <span>
+                  👥 الزبائن: {activeCustomersCount}/{maxActiveCustomers}
                 </span>
-              </span>
-              <span className="col-span-2">
-                🍋 الجبل: {formatLemonCount(lemonPileCount)} /{" "}
-                {formatCompactLemonCount(INITIAL_LEMON_PILE)}
-              </span>
-              <span>
-                🫗 الوعاء: {pitcherJuiceMl}/{maxPitcherMl} مل
-              </span>
-              <span>⛺ كشك {kioskLevel}</span>
-              <span>🥤 مباع: {cupsServed}</span>
-              <span>
-                👥 الزبائن: {activeCustomersCount}/{maxActiveCustomers}
-              </span>
-              <span>
-                {timeOfDay === "day"
-                  ? "☀️ النهار"
-                  : timeOfDay === "sunset"
-                    ? "🌇 العصر"
-                    : "🌙 الليل"}
-              </span>
-              {openBranchesCount > 0 && (
-                <span className="text-emerald-700">
-                  🗺️ الفروع: {openBranchesCount}
+                <span>
+                  {timeOfDay === "day"
+                    ? "☀️ النهار"
+                    : timeOfDay === "sunset"
+                      ? "🌇 العصر"
+                      : "🌙 الليل"}
                 </span>
-              )}
-            </div>
-
-            {/* Active District / Branch Switcher */}
-            <div className="space-y-1.5 rounded-2xl border-2 border-emerald-200 bg-emerald-50/60 p-2.5">
-              <div className="flex items-center justify-between text-[11px] font-black text-emerald-950">
-                <span>📍 اختيار الحي والفرع</span>
-                <span className="text-[10px] font-bold text-emerald-700">
-                  السعر ×{activeBranch.priceMultiplier} • زبائن ×{activeBranch.customerRate}
-                </span>
+                {openBranchesCount > 0 && (
+                  <span className="text-emerald-700">
+                    🗺️ الفروع: {openBranchesCount}
+                  </span>
+                )}
               </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {BRANCH_DEFINITIONS.map((b) => {
-                  const selected = b.id === activeBranchId;
-                  return (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => onSelectBranch(b.id)}
-                      className={`flex cursor-pointer flex-col items-center rounded-xl border-2 px-1.5 py-1.5 text-center transition active:scale-95 ${
-                        selected
-                          ? "border-emerald-500 bg-emerald-600 text-white shadow"
-                          : "border-emerald-200 bg-white text-slate-800 hover:bg-emerald-50"
-                      }`}
-                    >
-                      <span className="text-sm leading-none">{b.icon}</span>
-                      <span className="mt-0.5 text-[11px] font-black leading-tight">
-                        {b.name}
-                      </span>
-                      <span
-                        className={`text-[9px] font-bold ${
-                          selected ? "text-emerald-100" : "text-slate-500"
+
+              {/* Active District / Branch Switcher */}
+              <div className="shrink-0 space-y-1 rounded-2xl border-2 border-emerald-200 bg-emerald-50/60 p-2 [@media(max-height:500px)]:p-1.5">
+                <div className="flex items-center justify-between text-[11px] font-black text-emerald-950">
+                  <span>📍 اختيار الحي والفرع</span>
+                  <span className="text-[10px] font-bold text-emerald-700">
+                    السعر ×{activeBranch.priceMultiplier} • زبائن ×{activeBranch.customerRate}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {BRANCH_DEFINITIONS.map((b) => {
+                    const selected = b.id === activeBranchId;
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => onSelectBranch(b.id)}
+                        className={`flex cursor-pointer flex-col items-center rounded-xl border-2 px-1 py-1 text-center transition active:scale-95 [@media(max-height:500px)]:py-0.5 ${
+                          selected
+                            ? "border-emerald-500 bg-emerald-600 text-white shadow"
+                            : "border-emerald-200 bg-white text-slate-800 hover:bg-emerald-50"
                         }`}
                       >
-                        ×{b.priceMultiplier} سعر
+                        <span className="text-sm leading-none">{b.icon}</span>
+                        <span className="mt-0.5 text-[11px] font-black leading-tight">
+                          {b.name}
+                        </span>
+                        <span
+                          className={`text-[9px] font-bold ${
+                            selected ? "text-emerald-100" : "text-slate-500"
+                          }`}
+                        >
+                          ×{b.priceMultiplier} سعر
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Scroll Indicator Cue on Short Landscape Screens */}
+              <div className="hidden shrink-0 items-center justify-center gap-1 text-[10px] font-extrabold text-slate-400 [@media(max-height:500px)]:flex">
+                <span>⌄</span>
+                <span>اسحب للأسفل للعمال والمايك وحجم الأزرار</span>
+                <span>⌄</span>
+              </div>
+
+              {/* Controls: Lemon Carrier Worker & Proximity Voice Mic */}
+              <div className="flex shrink-0 flex-col gap-1.5">
+                {/* Lemon Carrier Worker Toggle (delivery only: mountain -> kiosk, no cutting/squeezing/money) */}
+                <button
+                  type="button"
+                  onClick={onToggleCarrier}
+                  className={`flex w-full cursor-pointer items-center justify-between rounded-2xl border-2 px-3.5 py-2 text-right text-xs font-black shadow transition active:scale-98 sm:text-sm ${
+                    carrierEnabled
+                      ? "border-orange-300 bg-orange-500 text-white hover:bg-orange-600"
+                      : "border-orange-200 bg-orange-50 text-orange-950 hover:bg-orange-100"
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <span>🚶</span>
+                    <span className="flex flex-col leading-tight">
+                      <span>
+                        {carrierEnabled
+                          ? "عامل نقل الليمون: يعمل"
+                          : "عامل نقل الليمون: متوقف"}
                       </span>
+                      <span
+                        className={`text-[10px] font-bold ${
+                          carrierEnabled ? "text-orange-100" : "text-orange-700"
+                        }`}
+                      >
+                        نقل خام فقط (بدون تقطيع أو عصر)
+                      </span>
+                    </span>
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
+                      carrierEnabled
+                        ? "bg-white/25 text-white"
+                        : "bg-orange-200 text-orange-900"
+                    }`}
+                  >
+                    {carrierEnabled ? "مفعّل" : "تشغيل"}
+                  </span>
+                </button>
+
+                {/* Proximity Voice Mic Toggle */}
+                <button
+                  type="button"
+                  onClick={onToggleMicMute}
+                  className={`flex w-full cursor-pointer items-center justify-between rounded-2xl border-2 px-3.5 py-2 text-xs font-black shadow transition active:scale-98 sm:text-sm ${
+                    voiceStatus === "denied" || voiceStatus === "unavailable"
+                      ? "border-amber-300 bg-amber-100 text-amber-900"
+                      : micMuted
+                        ? "border-red-300 bg-red-500 text-white"
+                        : room && voiceStatus === "active"
+                          ? "border-emerald-300 bg-emerald-500 text-white"
+                          : "border-slate-200 bg-slate-100 text-slate-800 hover:bg-slate-200"
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <span>{micMuted ? "🔇" : "🎙️"}</span>
+                    <span>
+                      {voiceStatus === "denied"
+                        ? "المايك: مرفوض (إعادة المحاولة)"
+                        : voiceStatus === "unavailable"
+                          ? "المايك: غير متاح"
+                          : micMuted
+                            ? "المايك: مكتوم"
+                            : "المايك: مفتوح"}
+                    </span>
+                  </span>
+                  <kbd className="rounded bg-black/15 px-1.5 py-0.5 text-[10px] font-bold">
+                    V
+                  </kbd>
+                </button>
+
+                {/* Room Players Roster inside Menu (with Host Kick button) */}
+                {room && room.players.length > 0 && (
+                  <div className="space-y-1.5 rounded-2xl border-2 border-sky-200 bg-sky-50/70 p-2.5">
+                    <div className="flex items-center justify-between text-[11px] font-black text-sky-950">
+                      <span>👥 لاعبو الغرفة #{room.code}</span>
+                      <span>
+                        {room.players.length}/{MAX_ROOM_PLAYERS}
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      {room.players.map((p) => {
+                        const isSelf = p.id === localPlayerId;
+                        const isPlayerHost = p.id === room.hostId;
+                        return (
+                          <div
+                            key={p.id}
+                            className="flex items-center justify-between gap-2 rounded-xl bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 shadow-2xs"
+                          >
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className={`h-2 w-2 shrink-0 rounded-full ${
+                                  p.online ? "bg-emerald-500" : "bg-slate-400"
+                                }`}
+                              />
+                              <span className="truncate">
+                                {p.name} {isSelf ? "(أنت)" : ""}
+                              </span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <span className="text-[10px] font-extrabold text-slate-500">
+                                {isPlayerHost ? "مضيف" : "شريك"}
+                              </span>
+                              {isHost && !isSelf && (
+                                <button
+                                  type="button"
+                                  onClick={() => onKickPlayer(p.id)}
+                                  className="cursor-pointer rounded-lg bg-red-500 px-2 py-0.5 text-[10px] font-black text-white transition hover:bg-red-600 active:scale-95"
+                                >
+                                  طرد
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Nearby Voice Peers (shown inside menu if in room & teammates nearby) */}
+                {room && nearbyVoicePeers.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {nearbyVoicePeers.map((peer) => (
+                      <div
+                        key={peer.playerId}
+                        className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-black ${
+                          peer.audible && !peer.micMuted
+                            ? "border-emerald-300 bg-emerald-100 text-emerald-900"
+                            : "border-slate-200 bg-slate-100 text-slate-700"
+                        }`}
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: peer.color }}
+                        />
+                        <span>{peer.name}</span>
+                        <span>
+                          {peer.micMuted
+                            ? "🔇"
+                            : peer.audible
+                              ? `🔊 ${Math.round(peer.gain * 100)}%`
+                              : "بعيد"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Settings: Mobile Touch Icon Sizes (Move Joystick & Pick/Interact) */}
+              <div className="shrink-0 space-y-2 rounded-2xl border-2 border-slate-200 bg-slate-50/90 p-2.5">
+                <div className="text-xs font-black text-slate-900">
+                  ⚙️ إعدادات حجم أزرار الجوال
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-extrabold text-slate-700">
+                    <span>🕹️ أيقونة المشي: {Math.round(moveIconScale * 100)}%</span>
+                    <button
+                      type="button"
+                      onClick={() => onMoveIconScaleChange(1)}
+                      className="cursor-pointer rounded-lg bg-slate-200 px-2 py-0.5 text-[10px] font-black text-slate-700 hover:bg-slate-300"
+                    >
+                      إعادة ضبط
                     </button>
-                  );
-                })}
+                  </div>
+                  <input
+                    type="range"
+                    min={0.75}
+                    max={1.5}
+                    step={0.05}
+                    value={moveIconScale}
+                    onChange={(e) => onMoveIconScaleChange(Number(e.target.value))}
+                    aria-label="حجم أيقونة المشي"
+                    className="w-full cursor-pointer accent-amber-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-extrabold text-slate-700">
+                    <span>✋ أيقونة الالتقاط: {Math.round(pickIconScale * 100)}%</span>
+                    <button
+                      type="button"
+                      onClick={() => onPickIconScaleChange(1)}
+                      className="cursor-pointer rounded-lg bg-slate-200 px-2 py-0.5 text-[10px] font-black text-slate-700 hover:bg-slate-300"
+                    >
+                      إعادة ضبط
+                    </button>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.75}
+                    max={1.5}
+                    step={0.05}
+                    value={pickIconScale}
+                    onChange={(e) => onPickIconScaleChange(Number(e.target.value))}
+                    aria-label="حجم أيقونة الالتقاط"
+                    className="w-full cursor-pointer accent-emerald-600"
+                  />
+                </div>
+              </div>
+
+              {/* Utility Controls Row: Sound, Fullscreen, Mobile Mode */}
+              <div className="grid shrink-0 grid-cols-3 gap-2 border-t border-slate-200 pt-2">
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  className="flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 border-slate-200 bg-slate-50 py-1.5 text-xs font-black text-slate-700 transition hover:bg-slate-100 active:scale-95"
+                >
+                  <span className="text-base">{muted ? "🔈" : "🔊"}</span>
+                  <span>{muted ? "صامت" : "الصوت"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void requestLandscapeFullscreen();
+                  }}
+                  className="flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 border-amber-300 bg-amber-100 py-1.5 text-xs font-black text-amber-950 transition hover:bg-amber-200 active:scale-95"
+                >
+                  <span className="text-base">⛶</span>
+                  <span>ملء الشاشة</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleMobileControls}
+                  className={`flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 py-1.5 text-xs font-black transition active:scale-95 ${
+                    showMobileControls
+                      ? "border-emerald-400 bg-emerald-500 text-white"
+                      : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  <span className="text-base">📱</span>
+                  <span>{showMobileControls ? "لمس: مفعل" : "وضع الجوال"}</span>
+                </button>
               </div>
             </div>
 
-            {/* Primary Actions: Shop & Online Room */}
-            <div className="flex flex-col gap-2">
+            {/* Pinned Bottom Quick-Actions Bar (Store, 3D Workshop, Online Room — NEVER clipped!) */}
+            <div className="grid shrink-0 grid-cols-3 gap-1.5 border-t-2 border-amber-200 bg-amber-50/95 px-3 py-2 [@media(max-height:500px)]:py-1.5">
               <button
                 type="button"
                 onClick={() => {
                   setMenuOpen(false);
                   onOpenShop();
                 }}
-                className="flex w-full cursor-pointer items-center justify-between rounded-2xl border-2 border-amber-300 bg-gradient-to-l from-red-500 to-red-600 px-4 py-2.5 text-sm font-black text-white shadow transition hover:brightness-110 active:scale-98"
+                className="flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 border-amber-300 bg-gradient-to-b from-red-500 to-red-600 px-2 py-1.5 text-[11px] font-black text-white shadow transition hover:brightness-110 active:scale-95"
               >
-                <span className="flex items-center gap-2">
-                  <span>🛒</span>
-                  <span>المتجر</span>
-                </span>
-                <kbd className="rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-bold">
-                  B
-                </kbd>
+                <span className="text-sm leading-none">🛒</span>
+                <span>المتجر</span>
               </button>
 
               <button
@@ -465,15 +718,10 @@ export function GameHUD({
                   setMenuOpen(false);
                   onOpenWorkshop();
                 }}
-                className="flex w-full cursor-pointer items-center justify-between rounded-2xl border-2 border-amber-300 bg-gradient-to-l from-amber-500 to-orange-500 px-4 py-2.5 text-sm font-black text-white shadow transition hover:brightness-110 active:scale-98"
+                className="flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 border-amber-300 bg-gradient-to-b from-amber-500 to-orange-500 px-2 py-1.5 text-[11px] font-black text-white shadow transition hover:brightness-110 active:scale-95"
               >
-                <span className="flex items-center gap-2">
-                  <span>🔧</span>
-                  <span>ورشة العصارات 3D</span>
-                </span>
-                <kbd className="rounded bg-black/20 px-1.5 py-0.5 text-[10px] font-bold">
-                  U
-                </kbd>
+                <span className="text-sm leading-none">🔧</span>
+                <span>الورشة 3D</span>
               </button>
 
               <button
@@ -482,258 +730,19 @@ export function GameHUD({
                   setMenuOpen(false);
                   onOpenRoom();
                 }}
-                className="flex w-full cursor-pointer items-center justify-between rounded-2xl border-2 border-sky-300 bg-sky-600 px-4 py-2.5 text-sm font-black text-white shadow transition hover:bg-sky-500 active:scale-98"
+                className="relative flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 border-sky-300 bg-sky-600 px-2 py-1.5 text-[11px] font-black text-white shadow transition hover:bg-sky-500 active:scale-95"
               >
-                <span className="flex items-center gap-2">
-                  <span>👥</span>
-                  <span>
-                    {room
-                      ? `غرفة ${room.code} (${room.players.length}/${MAX_ROOM_PLAYERS})`
-                      : "غرفة أونلاين"}
-                  </span>
+                <span className="text-sm leading-none">👥</span>
+                <span className="truncate">
+                  {room ? `#${room.code}` : "الغرفة"}
                 </span>
-                <span
-                  className={`h-2.5 w-2.5 rounded-full ${
-                    room?.mode === "firebase" ? "bg-emerald-300" : "bg-amber-300"
-                  }`}
-                />
-              </button>
-
-              {/* Lemon Carrier Worker Toggle (delivery only: mountain -> kiosk, no cutting/squeezing/money) */}
-              <button
-                type="button"
-                onClick={onToggleCarrier}
-                className={`flex w-full cursor-pointer items-center justify-between rounded-2xl border-2 px-4 py-2.5 text-right text-sm font-black shadow transition active:scale-98 ${
-                  carrierEnabled
-                    ? "border-orange-300 bg-orange-500 text-white hover:bg-orange-600"
-                    : "border-orange-200 bg-orange-50 text-orange-950 hover:bg-orange-100"
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <span>🚶</span>
-                  <span className="flex flex-col leading-tight">
-                    <span>
-                      {carrierEnabled
-                        ? "عامل نقل الليمون: يعمل"
-                        : "عامل نقل الليمون: متوقف"}
-                    </span>
-                    <span
-                      className={`text-[10px] font-bold ${
-                        carrierEnabled ? "text-orange-100" : "text-orange-700"
-                      }`}
-                    >
-                      نقل خام فقط (بدون تقطيع أو عصر)
-                    </span>
-                  </span>
-                </span>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
-                    carrierEnabled
-                      ? "bg-white/25 text-white"
-                      : "bg-orange-200 text-orange-900"
-                  }`}
-                >
-                  {carrierEnabled ? "مفعّل" : "تشغيل"}
-                </span>
-              </button>
-
-              {/* Proximity Voice Mic Toggle */}
-              <button
-                type="button"
-                onClick={onToggleMicMute}
-                className={`flex w-full cursor-pointer items-center justify-between rounded-2xl border-2 px-4 py-2.5 text-sm font-black shadow transition active:scale-98 ${
-                  voiceStatus === "denied" || voiceStatus === "unavailable"
-                    ? "border-amber-300 bg-amber-100 text-amber-900"
-                    : micMuted
-                      ? "border-red-300 bg-red-500 text-white"
-                      : room && voiceStatus === "active"
-                        ? "border-emerald-300 bg-emerald-500 text-white"
-                        : "border-slate-200 bg-slate-100 text-slate-800 hover:bg-slate-200"
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <span>{micMuted ? "🔇" : "🎙️"}</span>
-                  <span>
-                    {voiceStatus === "denied"
-                      ? "المايك: مرفوض (إعادة المحاولة)"
-                      : voiceStatus === "unavailable"
-                        ? "المايك: غير متاح"
-                        : micMuted
-                          ? "المايك: مكتوم"
-                          : "المايك: مفتوح"}
-                  </span>
-                </span>
-                <kbd className="rounded bg-black/15 px-1.5 py-0.5 text-[10px] font-bold">
-                  V
-                </kbd>
-              </button>
-
-              {/* Room Players Roster inside Menu (with Host Kick button) */}
-              {room && room.players.length > 0 && (
-                <div className="space-y-1.5 rounded-2xl border-2 border-sky-200 bg-sky-50/70 p-2.5">
-                  <div className="flex items-center justify-between text-[11px] font-black text-sky-950">
-                    <span>👥 لاعبو الغرفة #{room.code}</span>
-                    <span>
-                      {room.players.length}/{MAX_ROOM_PLAYERS}
-                    </span>
-                  </div>
-                  <div className="space-y-1">
-                    {room.players.map((p) => {
-                      const isSelf = p.id === localPlayerId;
-                      const isPlayerHost = p.id === room.hostId;
-                      return (
-                        <div
-                          key={p.id}
-                          className="flex items-center justify-between gap-2 rounded-xl bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 shadow-2xs"
-                        >
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <span
-                              className={`h-2 w-2 shrink-0 rounded-full ${
-                                p.online ? "bg-emerald-500" : "bg-slate-400"
-                              }`}
-                            />
-                            <span className="truncate">
-                              {p.name} {isSelf ? "(أنت)" : ""}
-                            </span>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <span className="text-[10px] font-extrabold text-slate-500">
-                              {isPlayerHost ? "مضيف" : "شريك"}
-                            </span>
-                            {isHost && !isSelf && (
-                              <button
-                                type="button"
-                                onClick={() => onKickPlayer(p.id)}
-                                className="cursor-pointer rounded-lg bg-red-500 px-2 py-0.5 text-[10px] font-black text-white transition hover:bg-red-600 active:scale-95"
-                              >
-                                طرد
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Nearby Voice Peers (shown inside menu if in room & teammates nearby) */}
-              {room && nearbyVoicePeers.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-0.5">
-                  {nearbyVoicePeers.map((peer) => (
-                    <div
-                      key={peer.playerId}
-                      className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-black ${
-                        peer.audible && !peer.micMuted
-                          ? "border-emerald-300 bg-emerald-100 text-emerald-900"
-                          : "border-slate-200 bg-slate-100 text-slate-700"
-                      }`}
-                    >
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: peer.color }}
-                      />
-                      <span>{peer.name}</span>
-                      <span>
-                        {peer.micMuted
-                          ? "🔇"
-                          : peer.audible
-                            ? `🔊 ${Math.round(peer.gain * 100)}%`
-                            : "بعيد"}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Settings: Mobile Touch Icon Sizes (Move Joystick & Pick/Interact) */}
-            <div className="space-y-2.5 rounded-2xl border-2 border-slate-200 bg-slate-50/90 p-3">
-              <div className="text-xs font-black text-slate-900">
-                ⚙️ إعدادات حجم أزرار الجوال
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px] font-extrabold text-slate-700">
-                  <span>🕹️ أيقونة المشي: {Math.round(moveIconScale * 100)}%</span>
-                  <button
-                    type="button"
-                    onClick={() => onMoveIconScaleChange(1)}
-                    className="cursor-pointer rounded-lg bg-slate-200 px-2 py-0.5 text-[10px] font-black text-slate-700 hover:bg-slate-300"
-                  >
-                    إعادة ضبط
-                  </button>
-                </div>
-                <input
-                  type="range"
-                  min={0.75}
-                  max={1.5}
-                  step={0.05}
-                  value={moveIconScale}
-                  onChange={(e) => onMoveIconScaleChange(Number(e.target.value))}
-                  aria-label="حجم أيقونة المشي"
-                  className="w-full cursor-pointer accent-amber-500"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px] font-extrabold text-slate-700">
-                  <span>✋ أيقونة الالتقاط: {Math.round(pickIconScale * 100)}%</span>
-                  <button
-                    type="button"
-                    onClick={() => onPickIconScaleChange(1)}
-                    className="cursor-pointer rounded-lg bg-slate-200 px-2 py-0.5 text-[10px] font-black text-slate-700 hover:bg-slate-300"
-                  >
-                    إعادة ضبط
-                  </button>
-                </div>
-                <input
-                  type="range"
-                  min={0.75}
-                  max={1.5}
-                  step={0.05}
-                  value={pickIconScale}
-                  onChange={(e) => onPickIconScaleChange(Number(e.target.value))}
-                  aria-label="حجم أيقونة الالتقاط"
-                  className="w-full cursor-pointer accent-emerald-600"
-                />
-              </div>
-            </div>
-
-            {/* Utility Controls Row: Sound, Fullscreen, Mobile Mode */}
-            <div className="grid grid-cols-3 gap-2 border-t border-slate-200 pt-2.5">
-              <button
-                type="button"
-                onClick={onToggleMute}
-                className="flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 border-slate-200 bg-slate-50 py-2 text-xs font-black text-slate-700 transition hover:bg-slate-100 active:scale-95"
-              >
-                <span className="text-base">{muted ? "🔈" : "🔊"}</span>
-                <span>{muted ? "صامت" : "الصوت"}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  void requestLandscapeFullscreen();
-                }}
-                className="flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 border-amber-300 bg-amber-100 py-2 text-xs font-black text-amber-950 transition hover:bg-amber-200 active:scale-95"
-              >
-                <span className="text-base">⛶</span>
-                <span>ملء الشاشة</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onToggleMobileControls}
-                className={`flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border-2 py-2 text-xs font-black transition active:scale-95 ${
-                  showMobileControls
-                    ? "border-emerald-400 bg-emerald-500 text-white"
-                    : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                }`}
-              >
-                <span className="text-base">📱</span>
-                <span>{showMobileControls ? "لمس: مفعل" : "وضع الجوال"}</span>
+                {room && (
+                  <span
+                    className={`absolute left-1.5 top-1.5 h-2 w-2 rounded-full ${
+                      room.mode === "firebase" ? "bg-emerald-300" : "bg-amber-300"
+                    }`}
+                  />
+                )}
               </button>
             </div>
           </div>
