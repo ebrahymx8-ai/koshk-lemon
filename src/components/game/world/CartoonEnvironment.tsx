@@ -65,25 +65,25 @@ const NEIGHBORHOOD_HOUSES: HouseConfig[] = [
   { x: 24, z: 24.8, rotY: Math.PI, wallColor: "#ff9f1c", roofColor: "#118ab2", doorColor: "#ff595e", width: 6.6, height: 4.6, depth: 6.0 },
   { x: 38, z: 25.5, rotY: Math.PI, wallColor: "#f15bb5", roofColor: "#3a86ff", doorColor: "#ffbe0b", width: 7.4, height: 5.0, depth: 6.2 },
   { x: 52, z: 25.0, rotY: Math.PI, wallColor: "#00bbf9", roofColor: "#fb5607", doorColor: "#fee440", width: 7.0, height: 4.9, depth: 6.2 },
-  // Flanking houses on the kiosk side (left and right further down the street)
+  // Flanking houses on the kiosk side (shifted right to give a clear sightline to the Barn Warehouse)
   { x: -24, z: -7.5, rotY: 0, wallColor: "#ff758f", roofColor: "#00a8e8", doorColor: "#ffd166", width: 6.8, height: 4.7, depth: 6.0 },
   { x: -40, z: -8.0, rotY: 0, wallColor: "#4cc9f0", roofColor: "#f72585", doorColor: "#ffbe0b", width: 7.2, height: 5.1, depth: 6.2 },
-  { x: 22, z: -7.5, rotY: 0, wallColor: "#ffd166", roofColor: "#ef476f", doorColor: "#118ab2", width: 7.0, height: 4.8, depth: 6.0 },
-  { x: 38, z: -8.0, rotY: 0, wallColor: "#72efdd", roofColor: "#ff6b35", doorColor: "#9b5de5", width: 7.2, height: 5.0, depth: 6.2 },
+  { x: 36, z: -7.5, rotY: 0, wallColor: "#ffd166", roofColor: "#ef476f", doorColor: "#118ab2", width: 7.0, height: 4.8, depth: 6.0 },
+  { x: 52, z: -8.0, rotY: 0, wallColor: "#72efdd", roofColor: "#ff6b35", doorColor: "#9b5de5", width: 7.2, height: 5.0, depth: 6.2 },
 ];
 
 const TREE_SPOTS: Array<{ x: number; z: number; scale: number; tint: string }> = [
   { x: -11, z: -3.5, scale: 1.15, tint: "#1fd655" },
   { x: -16, z: 0.5, scale: 0.95, tint: "#22c55e" },
   { x: -32, z: -2.0, scale: 1.25, tint: "#16a34a" },
-  { x: 12, z: -3.5, scale: 1.2, tint: "#22c55e" },
-  { x: 16, z: 0.2, scale: 0.95, tint: "#1fd655" },
+  { x: 11.5, z: -2.5, scale: 1.15, tint: "#22c55e" },
+  { x: 16.5, z: -3.5, scale: 0.95, tint: "#1fd655" },
   { x: 30, z: -2.0, scale: 1.25, tint: "#16a34a" },
   { x: -10, z: -12, scale: 1.35, tint: "#22c55e" },
   { x: -7.5, z: -19, scale: 1.25, tint: "#1fd655" },
-  { x: 8.5, z: -14, scale: 1.35, tint: "#1fd655" },
-  { x: 7.5, z: -21, scale: 1.2, tint: "#22c55e" },
-  { x: 14, z: -13, scale: 1.2, tint: "#16a34a" },
+  { x: 8.2, z: -16.5, scale: 1.3, tint: "#1fd655" },
+  { x: 7.5, z: -23, scale: 1.2, tint: "#22c55e" },
+  { x: 30, z: -16, scale: 1.2, tint: "#16a34a" },
   { x: -5, z: -27, scale: 1.3, tint: "#16a34a" },
   { x: 5.5, z: -27.5, scale: 1.35, tint: "#22c55e" },
   // Across the street between houses
@@ -404,6 +404,69 @@ export function CartoonEnvironment() {
           <circleGeometry args={[3.6, 28]} />
           <meshStandardMaterial color="#fde68a" roughness={0.9} />
         </mesh>
+      </group>
+
+      {/* Clear farm trail connecting the kiosk/gear table directly to the distant Barn Warehouse */}
+      <group>
+        {/* Horizontal spur from kiosk right side (x: 4.5 -> 21, z: -6.2) */}
+        <mesh position={[12.8, 0.022, -6.2]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+          <planeGeometry args={[17.8, 3.0]} />
+          <meshStandardMaterial color="#f5d08a" roughness={0.92} />
+        </mesh>
+        {/* Connector from kiosk pad down to spur (x: 4.8, z: -1.8 -> -6.2) */}
+        <mesh position={[4.8, 0.022, -4.0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+          <planeGeometry args={[3.0, 4.8]} />
+          <meshStandardMaterial color="#f5d08a" roughness={0.92} />
+        </mesh>
+        {/* Straight approach into the wide open barn doorway (x: 21, z: -6.2 -> -15.4) */}
+        <mesh position={[21, 0.022, -10.8]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+          <planeGeometry args={[3.6, 10.2]} />
+          <meshStandardMaterial color="#f5d08a" roughness={0.92} />
+        </mesh>
+        {/* Stepping stones leading to the Barn Warehouse */}
+        {[7.2, 10.2, 13.2, 16.2, 19.2].map((sx, idx) => (
+          <mesh
+            key={`barn-step-x-${sx}`}
+            position={[sx, 0.032, -6.2 + (idx % 2 === 0 ? -0.25 : 0.25)]}
+            rotation={[-Math.PI / 2, 0, 0.05 * (idx % 2 === 0 ? 1 : -1)]}
+            receiveShadow
+          >
+            <planeGeometry args={[1.35, 0.95]} />
+            <meshStandardMaterial color="#fef3c7" roughness={0.85} />
+          </mesh>
+        ))}
+        {[-8.4, -10.8, -13.2].map((sz, idx) => (
+          <mesh
+            key={`barn-step-z-${sz}`}
+            position={[21 + (idx % 2 === 0 ? -0.3 : 0.3), 0.032, sz]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            receiveShadow
+          >
+            <planeGeometry args={[1.45, 0.95]} />
+            <meshStandardMaterial color="#fef3c7" roughness={0.85} />
+          </mesh>
+        ))}
+        {/* Wooden guide fence posts along the barn approach */}
+        {[-8.5, -12.2].map((pz) => (
+          <group key={`barn-post-${pz}`}>
+            {[18.8, 23.2].map((px) => (
+              <group key={px} position={[px, 0, pz]}>
+                <mesh position={[0, 0.45, 0]} castShadow>
+                  <cylinderGeometry args={[0.1, 0.12, 0.9, 8]} />
+                  <meshStandardMaterial color="#92400e" roughness={0.8} />
+                </mesh>
+                <mesh position={[0, 0.95, 0]}>
+                  <sphereGeometry args={[0.13, 8, 8]} />
+                  <meshStandardMaterial
+                    color="#fb923c"
+                    emissive="#f97316"
+                    emissiveIntensity={0.35}
+                  />
+                </mesh>
+              </group>
+            ))}
+          </group>
+        ))}
       </group>
 
       {/* Colorful Cartoon Houses */}

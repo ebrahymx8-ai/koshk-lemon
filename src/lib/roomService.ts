@@ -20,6 +20,7 @@ import type {
   BranchesMap,
   HeldItem,
   LocalSaveSnapshot,
+  PurchasedGearMap,
   RoomPlayer,
   RoomState,
   ShopItemId,
@@ -50,6 +51,7 @@ export interface PlayerPresencePayload {
   micMuted: boolean;
   heldItem?: HeldItem;
   tool?: "none" | "scoop" | "basket";
+  equippedGearId?: ShopItemId | null;
   pickNonce?: number;
   online: boolean;
   lastSeen: number;
@@ -147,12 +149,83 @@ export function isPlayerStale(player: RoomPlayer, now = Date.now()): boolean {
   return age >= PLAYER_STALE_TIMEOUT_MS;
 }
 
+export function normalizePurchasedGear(
+  ownedUpgrades: ShopItemId[],
+  rawGear?: PurchasedGearMap | null,
+  activePlayerIds?: Set<string>
+): PurchasedGearMap {
+  const result: PurchasedGearMap = {};
+  const usedSlots = new Set<number>();
+
+  if (rawGear && typeof rawGear === "object") {
+    for (const id of ownedUpgrades) {
+      const existing = rawGear[id];
+      if (existing && typeof existing === "object") {
+        const slotIndex =
+          typeof existing.slotIndex === "number" && existing.slotIndex >= 0
+            ? Math.floor(existing.slotIndex)
+            : -1;
+        if (slotIndex >= 0) usedSlots.add(slotIndex);
+      }
+    }
+  }
+
+  const nextFreeSlot = (): number => {
+    let s = 0;
+    while (usedSlots.has(s)) s++;
+    usedSlots.add(s);
+    return s;
+  };
+
+  for (const id of ownedUpgrades) {
+    const existing = rawGear?.[id];
+    const slotIndex =
+      existing && typeof existing.slotIndex === "number" && existing.slotIndex >= 0
+        ? Math.floor(existing.slotIndex)
+        : nextFreeSlot();
+
+    const holder = existing?.heldByPlayerId ?? null;
+    const holderValid =
+      existing?.location === "held" &&
+      Boolean(holder) &&
+      (!activePlayerIds || activePlayerIds.has(holder as string));
+
+    result[id] = {
+      itemId: id,
+      location: holderValid ? "held" : "table",
+      heldByPlayerId: holderValid ? holder : null,
+      slotIndex,
+    };
+  }
+
+  return result;
+}
+
+function releaseGearHeldBy(
+  gear: PurchasedGearMap,
+  playerId: string
+): PurchasedGearMap {
+  let changed = false;
+  const next: PurchasedGearMap = { ...gear };
+  for (const key of Object.keys(next) as ShopItemId[]) {
+    const entry = next[key];
+    if (entry && entry.location === "held" && entry.heldByPlayerId === playerId) {
+      next[key] = { ...entry, location: "table", heldByPlayerId: null };
+      changed = true;
+    }
+  }
+  return changed ? next : gear;
+}
+
 export function readLocalSave(): LocalSaveSnapshot | null {
   if (typeof window === "undefined") return null;
   try {
     const rawV3 = window.localStorage.getItem(LOCAL_SAVE_KEY);
     if (rawV3) {
       const parsed = JSON.parse(rawV3) as Partial<LocalSaveSnapshot>;
+      const ownedUpgrades = Array.isArray(parsed.ownedUpgrades)
+        ? parsed.ownedUpgrades
+        : [];
       return {
         balance: typeof parsed.balance === "number" ? Math.max(0, parsed.balance) : 0,
         cupsServed:
@@ -161,7 +234,8 @@ export function readLocalSave(): LocalSaveSnapshot | null {
           typeof parsed.lemonPileCount === "number"
             ? Math.max(0, Math.min(INITIAL_LEMON_PILE, parsed.lemonPileCount))
             : INITIAL_LEMON_PILE,
-        ownedUpgrades: Array.isArray(parsed.ownedUpgrades) ? parsed.ownedUpgrades : [],
+        ownedUpgrades,
+        purchasedGear: normalizePurchasedGear(ownedUpgrades, parsed.purchasedGear),
         kioskLevel:
           typeof parsed.kioskLevel === "number"
             ? Math.max(1, Math.min(5, parsed.kioskLevel))
@@ -178,12 +252,14 @@ export function readLocalSave(): LocalSaveSnapshot | null {
     const rawLegacy = window.localStorage.getItem(LEGACY_LOCAL_SAVE_KEY);
     if (!rawLegacy) return null;
     const legacy = JSON.parse(rawLegacy) as Partial<LocalSaveSnapshot>;
+    const legacyOwned = Array.isArray(legacy.ownedUpgrades) ? legacy.ownedUpgrades : [];
     return {
       balance: typeof legacy.balance === "number" ? Math.max(0, legacy.balance) : 0,
       cupsServed:
         typeof legacy.cupsServed === "number" ? Math.max(0, legacy.cupsServed) : 0,
       lemonPileCount: INITIAL_LEMON_PILE,
-      ownedUpgrades: Array.isArray(legacy.ownedUpgrades) ? legacy.ownedUpgrades : [],
+      ownedUpgrades: legacyOwned,
+      purchasedGear: normalizePurchasedGear(legacyOwned),
       kioskLevel:
         typeof legacy.kioskLevel === "number"
           ? Math.max(1, Math.min(5, legacy.kioskLevel))
@@ -222,6 +298,8 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
     ? raw.players.map((p, idx) => normalizePlayer(p, idx))
     : [];
   const hostId = raw.hostId || players[0]?.id || "";
+  const ownedUpgrades = Array.isArray(raw.ownedUpgrades) ? raw.ownedUpgrades : [];
+  const playerIds = new Set(players.map((p) => p.id));
   return {
     code: raw.code ?? "0000",
     mode: raw.mode === "firebase" ? "firebase" : "local",
@@ -234,7 +312,12 @@ function normalizeRoom(raw: Partial<RoomState>): RoomState {
     cupsServed: typeof raw.cupsServed === "number" ? raw.cupsServed : 0,
     lemonPileCount:
       typeof raw.lemonPileCount === "number" ? raw.lemonPileCount : INITIAL_LEMON_PILE,
-    ownedUpgrades: Array.isArray(raw.ownedUpgrades) ? raw.ownedUpgrades : [],
+    ownedUpgrades,
+    purchasedGear: normalizePurchasedGear(
+      ownedUpgrades,
+      raw.purchasedGear,
+      playerIds.size > 0 ? playerIds : undefined
+    ),
     kioskLevel: typeof raw.kioskLevel === "number" ? raw.kioskLevel : 1,
     branches: normalizeBranches(raw.branches as Record<string, unknown>),
     players,
@@ -284,6 +367,7 @@ export async function createRoom(
     cupsServed: number;
     lemonPileCount: number;
     ownedUpgrades: ShopItemId[];
+    purchasedGear?: PurchasedGearMap;
     kioskLevel: number;
     activeBranchId: BranchId;
     branches: BranchesMap;
@@ -301,6 +385,7 @@ export async function createRoom(
     kicked: false,
   };
 
+  const seedOwned = seedState?.ownedUpgrades ?? [];
   const initialRoom: RoomState = {
     code,
     mode: isFirebaseConfigured ? "firebase" : "local",
@@ -311,7 +396,8 @@ export async function createRoom(
     sharedBalance: seedState?.balance ?? 0,
     cupsServed: seedState?.cupsServed ?? 0,
     lemonPileCount: seedState?.lemonPileCount ?? INITIAL_LEMON_PILE,
-    ownedUpgrades: seedState?.ownedUpgrades ?? [],
+    ownedUpgrades: seedOwned,
+    purchasedGear: normalizePurchasedGear(seedOwned, seedState?.purchasedGear),
     kioskLevel: seedState?.kioskLevel ?? 1,
     branches: normalizeBranches(seedState?.branches as Record<string, unknown>),
     players: [host],
@@ -438,6 +524,7 @@ export async function joinRoom(
       cupsServed: 0,
       lemonPileCount: INITIAL_LEMON_PILE,
       ownedUpgrades: [],
+      purchasedGear: {},
       kioskLevel: 1,
       branches: createInitialBranches(),
       players: [
@@ -538,6 +625,7 @@ export async function leaveRoom(
             tx.set(ref, {
               ...data,
               players: remaining,
+              purchasedGear: releaseGearHeldBy(data.purchasedGear, playerId),
               updatedAt: now,
             });
           }
@@ -570,6 +658,7 @@ export async function leaveRoom(
     writeLocalRoom({
       ...localRoom,
       players: remaining,
+      purchasedGear: releaseGearHeldBy(localRoom.purchasedGear, playerId),
       updatedAt: now,
     });
   }
@@ -600,6 +689,7 @@ export async function kickPlayerFromRoom(
           tx.set(ref, {
             ...data,
             players: remaining,
+            purchasedGear: releaseGearHeldBy(data.purchasedGear, targetPlayerId),
             kickedPlayerIds: Array.from(kickedSet),
             updatedAt: now,
           });
@@ -633,6 +723,7 @@ export async function kickPlayerFromRoom(
   writeLocalRoom({
     ...localRoom,
     players: localRoom.players.filter((p) => p.id !== targetPlayerId),
+    purchasedGear: releaseGearHeldBy(localRoom.purchasedGear, targetPlayerId),
     kickedPlayerIds: Array.from(kickedSet),
     updatedAt: now,
   });
@@ -733,9 +824,15 @@ export async function pruneStalePlayers(
 
           const activePlayers = data.players.filter((p) => !isPlayerStale(p, now));
           if (activePlayers.length !== data.players.length) {
+            const activeIds = new Set(activePlayers.map((p) => p.id));
             tx.set(roomRef, {
               ...data,
               players: activePlayers,
+              purchasedGear: normalizePurchasedGear(
+                data.ownedUpgrades,
+                data.purchasedGear,
+                activeIds
+              ),
               updatedAt: now,
             });
           }
@@ -849,6 +946,7 @@ export async function syncRoomProgress(
       | "cupsServed"
       | "lemonPileCount"
       | "ownedUpgrades"
+      | "purchasedGear"
       | "kioskLevel"
       | "activeBranchId"
       | "branches"
@@ -880,10 +978,17 @@ export async function syncRoomProgress(
               ...(patch.ownedUpgrades ?? []),
             ])
           );
+          const mergedGear = normalizePurchasedGear(
+            mergedUpgrades,
+            patch.purchasedGear
+              ? { ...current.purchasedGear, ...patch.purchasedGear }
+              : current.purchasedGear
+          );
           tx.set(ref, {
             ...current,
             ...patch,
             ownedUpgrades: mergedUpgrades,
+            purchasedGear: mergedGear,
             updatedAt: Date.now(),
           });
         });
@@ -981,7 +1086,8 @@ export async function updatePlayerPresence(
   micMuted: boolean,
   heldItem: HeldItem,
   tool: "none" | "scoop" | "basket",
-  pickNonce: number
+  pickNonce: number,
+  equippedGearId: ShopItemId | null = null
 ): Promise<void> {
   const now = Date.now();
   const payload: PlayerPresencePayload = {
@@ -1000,6 +1106,7 @@ export async function updatePlayerPresence(
     micMuted,
     heldItem: { type: heldItem.type, count: heldItem.count },
     tool,
+    equippedGearId,
     pickNonce,
     online: true,
     lastSeen: now,
@@ -1054,6 +1161,7 @@ export function subscribeRoomPresence(
       moving: Boolean(raw.moving),
       heldItem: raw.heldItem ?? { type: "none", count: 0 },
       tool: raw.tool ?? "none",
+      equippedGearId: raw.equippedGearId ?? null,
       pickNonce: typeof raw.pickNonce === "number" ? raw.pickNonce : 0,
       online: raw.online !== false,
       lastSeen: typeof raw.lastSeen === "number" ? raw.lastSeen : raw.updatedAt ?? Date.now(),

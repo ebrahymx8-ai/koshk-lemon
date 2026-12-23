@@ -11,13 +11,17 @@ import {
   STATION_POSITIONS,
   WORLD_BOUNDS,
   WORLD_OBSTACLES,
+  getGearTableSlotWorldPos,
 } from "@/lib/worldLayout";
+import { GearItemMesh } from "@/components/game/world/GearItemVisuals";
 import type { PlayerToolKind } from "@/components/game/world/PlayerCharacterModel";
 import type {
   CustomerOrderInfo,
   DroppedItem,
   HeldItem,
   MobileInputState,
+  PurchasedGearMap,
+  ShopItemId,
   StationId,
 } from "@/types/game";
 
@@ -25,6 +29,7 @@ export interface RawAimHit {
   station: StationId;
   customerId?: string;
   droppedItemId?: string;
+  gearItemId?: ShopItemId;
 }
 
 export interface LocalPlayerPose {
@@ -38,6 +43,8 @@ interface FirstPersonControllerProps {
   uiModalOpen: boolean;
   customers: CustomerOrderInfo[];
   droppedItems: DroppedItem[];
+  purchasedGear: PurchasedGearMap;
+  equippedGearId: ShopItemId | null;
   heldItem: HeldItem;
   activeTool: PlayerToolKind;
   pickAnimNonce: number;
@@ -133,8 +140,16 @@ const STATIC_STATIONS: ReadonlyArray<{
     x: STATION_POSITIONS.shopCorner.x,
     y: STATION_POSITIONS.shopCorner.y,
     z: STATION_POSITIONS.shopCorner.z,
-    maxDist: 4.2,
-    minDot: 0.84,
+    maxDist: 6.5,
+    minDot: 0.78,
+  },
+  {
+    hit: { station: "gear_table" },
+    x: STATION_POSITIONS.gearTable.x,
+    y: STATION_POSITIONS.gearTable.y,
+    z: STATION_POSITIONS.gearTable.z,
+    maxDist: 3.9,
+    minDot: 0.8,
   },
 ];
 
@@ -142,6 +157,8 @@ export function FirstPersonController({
   uiModalOpen,
   customers,
   droppedItems,
+  purchasedGear,
+  equippedGearId,
   heldItem,
   activeTool,
   pickAnimNonce,
@@ -380,6 +397,7 @@ export function FirstPersonController({
     let bestStation: StationId | null = null;
     let bestCustomerId: string | undefined;
     let bestDroppedId: string | undefined;
+    let bestGearItemId: ShopItemId | undefined;
 
     for (let i = 0; i < STATIC_STATIONS.length; i++) {
       const st = STATIC_STATIONS[i];
@@ -399,6 +417,35 @@ export function FirstPersonController({
         bestStation = st.hit.station;
         bestCustomerId = undefined;
         bestDroppedId = undefined;
+        bestGearItemId = undefined;
+      }
+    }
+
+    // Aim at individual purchased gear items resting on the Gear Table (when hands don't already hold gear)
+    if (!equippedGearId) {
+      const gearValues = Object.values(purchasedGear);
+      for (let i = 0; i < gearValues.length; i++) {
+        const g = gearValues[i];
+        if (!g || g.location !== "table") continue;
+        const pos = getGearTableSlotWorldPos(g.slotIndex);
+        toTarget.current.set(
+          pos[0] - cam.position.x,
+          pos[1] + 0.1 - cam.position.y,
+          pos[2] - cam.position.z
+        );
+        const dist = toTarget.current.length();
+        if (dist > 3.9 || dist < 0.1) continue;
+        toTarget.current.divideScalar(dist);
+        const dot = camDir.current.dot(toTarget.current);
+        if (dot < 0.88) continue;
+        const score = dot * 3.25 - dist * 0.22;
+        if (score > bestScore) {
+          bestScore = score;
+          bestStation = "gear_table_item";
+          bestCustomerId = undefined;
+          bestDroppedId = undefined;
+          bestGearItemId = g.itemId;
+        }
       }
     }
 
@@ -422,6 +469,7 @@ export function FirstPersonController({
         bestStation = "customer";
         bestCustomerId = c.id;
         bestDroppedId = undefined;
+        bestGearItemId = undefined;
       }
     }
 
@@ -443,11 +491,12 @@ export function FirstPersonController({
         bestStation = "dropped_item";
         bestCustomerId = undefined;
         bestDroppedId = item.id;
+        bestGearItemId = undefined;
       }
     }
 
     const hitKey = bestStation
-      ? `${bestStation}:${bestCustomerId ?? ""}:${bestDroppedId ?? ""}`
+      ? `${bestStation}:${bestCustomerId ?? ""}:${bestDroppedId ?? ""}:${bestGearItemId ?? ""}`
       : "";
     if (hitKey !== lastHitKeyRef.current) {
       lastHitKeyRef.current = hitKey;
@@ -457,6 +506,7 @@ export function FirstPersonController({
               station: bestStation,
               customerId: bestCustomerId,
               droppedItemId: bestDroppedId,
+              gearItemId: bestGearItemId,
             }
           : null
       );
@@ -482,7 +532,11 @@ export function FirstPersonController({
       {/* First-Person Animated Hand & Held Item Socket */}
       <group
         ref={heldGroupRef}
-        visible={heldItem.type !== "none" || activeTool === "scoop"}
+        visible={
+          heldItem.type !== "none" ||
+          Boolean(equippedGearId) ||
+          activeTool === "scoop"
+        }
       >
         {/* Cartoon Right Forearm & Hand gripping the handSocket */}
         <group position={[0.04, -0.14, 0.14]} rotation={[0.45, -0.2, 0.12]}>
@@ -589,8 +643,15 @@ export function FirstPersonController({
           </group>
         )}
 
-        {/* Hand Socket: Gathering Scoop Tool (when hand empty and scoop unlocked) */}
-        {heldItem.type === "none" && activeTool === "scoop" && (
+        {/* Hand Socket: Purchased Gear Item picked up from Kiosk Gear Table */}
+        {heldItem.type === "none" && equippedGearId && (
+          <group position={[-0.03, -0.06, -0.05]} rotation={[0.15, -0.35, 0]}>
+            <GearItemMesh itemId={equippedGearId} scale={0.95} />
+          </group>
+        )}
+
+        {/* Hand Socket: Gathering Scoop Tool (when hand empty, no table gear equipped, and scoop unlocked) */}
+        {heldItem.type === "none" && !equippedGearId && activeTool === "scoop" && (
           <group position={[-0.02, -0.02, -0.06]} rotation={[0.65, 0.2, -0.15]}>
             <mesh>
               <cylinderGeometry args={[0.018, 0.022, 0.28, 8]} />

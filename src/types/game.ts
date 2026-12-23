@@ -106,7 +106,18 @@ export type StationId =
   | "cups_station"
   | "customer"
   | "shop_corner"
+  | "gear_table"
+  | "gear_table_item"
   | "dropped_item";
+
+export interface PurchasedGearState {
+  itemId: ShopItemId;
+  location: "table" | "held";
+  heldByPlayerId: string | null;
+  slotIndex: number;
+}
+
+export type PurchasedGearMap = Partial<Record<ShopItemId, PurchasedGearState>>;
 
 export interface InteractTarget {
   station: StationId;
@@ -115,6 +126,7 @@ export interface InteractTarget {
   canInteract: boolean;
   customerId?: string;
   droppedItemId?: string;
+  gearItemId?: ShopItemId;
 }
 
 export interface PrepStationState {
@@ -178,6 +190,7 @@ export interface RoomState {
   cupsServed: number;
   lemonPileCount: number;
   ownedUpgrades: ShopItemId[];
+  purchasedGear: PurchasedGearMap;
   kioskLevel: number;
   branches: BranchesMap;
   players: RoomPlayer[];
@@ -203,6 +216,7 @@ export interface LocalSaveSnapshot {
   cupsServed: number;
   lemonPileCount: number;
   ownedUpgrades: ShopItemId[];
+  purchasedGear?: PurchasedGearMap;
   kioskLevel: number;
   activeBranchId: BranchId;
   branches: BranchesMap;

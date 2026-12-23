@@ -8,6 +8,7 @@ import {
   formatCompactLemonCount,
   formatLemonCount,
   getBranchDef,
+  getShopItem,
 } from "@/lib/shopCatalog";
 import { requestLandscapeFullscreen } from "@/components/ui/MobileLandscapeGuard";
 import type {
@@ -18,6 +19,7 @@ import type {
   MobileInputState,
   NearbyVoicePeer,
   RoomState,
+  ShopItemId,
   VoiceStatus,
 } from "@/types/game";
 
@@ -32,6 +34,7 @@ interface GameHUDProps {
   cupSellPrice: number;
   openBranchesCount: number;
   heldItem: HeldItem;
+  equippedGearId: ShopItemId | null;
   carryLimit: number;
   interactTarget: InteractTarget | null;
   uiModalOpen: boolean;
@@ -87,11 +90,19 @@ function getTouchInteractLabel(target: InteractTarget | null): {
     case "customer":
       return { icon: "🤝", text: "تسليم" };
     case "shop_corner":
-      return { icon: "🛒", text: "المتجر" };
+      return { icon: "🏚️", text: "المستودع" };
+    case "gear_table_item":
+      return { icon: "🤲", text: "حمل" };
+    case "gear_table":
+      return { icon: "📦", text: "وضع" };
   }
 }
 
-function getHeldLabel(held: HeldItem, carryLimit: number): string {
+function getHeldLabel(
+  held: HeldItem,
+  carryLimit: number,
+  equippedGearId: ShopItemId | null
+): string {
   switch (held.type) {
     case "whole_lemon":
       return `🍋 ليمون طازج (${held.count}/${carryLimit})`;
@@ -100,6 +111,10 @@ function getHeldLabel(held: HeldItem, carryLimit: number): string {
     case "lemonade_cup":
       return `🥤 كوب عصير ليمون جاهز (${held.count})`;
     default:
+      if (equippedGearId) {
+        const gear = getShopItem(equippedGearId);
+        return `${gear.icon} تحمل: ${gear.name}`;
+      }
       return "✋ اليد فارغة";
   }
 }
@@ -115,6 +130,7 @@ export function GameHUD({
   cupSellPrice,
   openBranchesCount,
   heldItem,
+  equippedGearId,
   carryLimit,
   interactTarget,
   uiModalOpen,
@@ -812,7 +828,7 @@ export function GameHUD({
             }}
             className="pointer-events-auto fixed z-30 flex touch-none select-none items-end gap-3"
           >
-            {heldItem.type !== "none" && (
+            {(heldItem.type !== "none" || Boolean(equippedGearId)) && (
               <button
                 type="button"
                 style={{
@@ -918,18 +934,24 @@ export function GameHUD({
           ) : (
             <>
               <div className="rounded-2xl border-3 border-yellow-300 bg-white/95 px-3.5 py-1.5 text-xs font-black text-slate-900 shadow-lg sm:px-4 sm:py-2 sm:text-sm">
-                {getHeldLabel(heldItem, carryLimit)}
+                {getHeldLabel(heldItem, carryLimit, equippedGearId)}
               </div>
-              {heldItem.type !== "none" && !showMobileControls && (
-                <button
-                  type="button"
-                  onClick={onTriggerDrop}
-                  className="cursor-pointer rounded-2xl border-2 border-orange-300 bg-orange-500/95 px-3 py-2 text-xs font-black text-white shadow-lg transition hover:bg-orange-600 active:scale-95"
-                  title="ترك العنصر على الأرض (Q أو G)"
-                >
-                  ⬇️ ترك <kbd className="rounded bg-black/20 px-1 font-mono">Q</kbd>
-                </button>
-              )}
+              {(heldItem.type !== "none" || Boolean(equippedGearId)) &&
+                !showMobileControls && (
+                  <button
+                    type="button"
+                    onClick={onTriggerDrop}
+                    className="cursor-pointer rounded-2xl border-2 border-orange-300 bg-orange-500/95 px-3 py-2 text-xs font-black text-white shadow-lg transition hover:bg-orange-600 active:scale-95"
+                    title={
+                      heldItem.type !== "none"
+                        ? "ترك العنصر على الأرض (Q أو G)"
+                        : "إرجاع الغرض إلى طاولة الأغراض (Q أو G)"
+                    }
+                  >
+                    ⬇️ {heldItem.type !== "none" ? "ترك" : "إرجاع"}{" "}
+                    <kbd className="rounded bg-black/20 px-1 font-mono">Q</kbd>
+                  </button>
+                )}
             </>
           )}
         </div>

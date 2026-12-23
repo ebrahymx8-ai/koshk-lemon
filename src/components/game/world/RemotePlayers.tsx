@@ -9,7 +9,12 @@ import {
   type CharacterAnimationInput,
 } from "@/components/game/world/PlayerCharacterModel";
 import type { PlayerPresencePayload } from "@/lib/roomService";
-import type { NearbyVoicePeer, RoomPlayer } from "@/types/game";
+import type {
+  NearbyVoicePeer,
+  PurchasedGearMap,
+  RoomPlayer,
+  ShopItemId,
+} from "@/types/game";
 
 const MAX_EXTRAPOLATION_SEC = 0.2; // Max 200ms dead reckoning on delayed packets
 
@@ -21,10 +26,12 @@ function lerpAngle(current: number, target: number, factor: number): number {
 
 function RemotePlayerAvatar({
   player,
+  equippedGearId,
   peerVoice,
   remotePresenceRef,
 }: {
   player: RoomPlayer;
+  equippedGearId: ShopItemId | null;
   peerVoice?: NearbyVoicePeer;
   remotePresenceRef: React.MutableRefObject<Map<string, PlayerPresencePayload>>;
 }) {
@@ -37,6 +44,7 @@ function RemotePlayerAvatar({
     heldType: "none",
     heldCount: 0,
     tool: "none",
+    hasEquippedGear: false,
     pickNonce: 0,
   });
 
@@ -102,13 +110,16 @@ function RemotePlayerAvatar({
       );
       const visualSpeed = dt > 0.0001 ? movedDist / dt : 0;
 
-      // Feed live speed, held item, tool & pickNonce straight into the procedural character model ref
+      // Feed live speed, held item, equipped gear, tool & pickNonce straight into the procedural character model ref
       const anim = animStateRef.current;
       anim.speed = visualSpeed;
       anim.heldType = live.heldItem?.type ?? "none";
       anim.heldCount = live.heldItem?.count ?? 0;
       anim.tool = live.tool ?? "none";
+      anim.hasEquippedGear = Boolean(equippedGearId || live.equippedGearId);
       anim.pickNonce = live.pickNonce ?? 0;
+    } else {
+      animStateRef.current.hasEquippedGear = Boolean(equippedGearId);
     }
 
     if (voiceRingRef.current) {
@@ -122,6 +133,7 @@ function RemotePlayerAvatar({
     <group ref={groupRef}>
       <PlayerCharacterModel
         shirtColor={player.color}
+        equippedGearId={equippedGearId}
         animStateRef={animStateRef}
       />
 
@@ -147,6 +159,7 @@ function RemotePlayerAvatar({
 interface RemotePlayersProps {
   players: RoomPlayer[];
   localPlayerId: string;
+  purchasedGear: PurchasedGearMap;
   nearbyPeers: NearbyVoicePeer[];
   remotePresenceRef: React.MutableRefObject<Map<string, PlayerPresencePayload>>;
 }
@@ -154,11 +167,21 @@ interface RemotePlayersProps {
 export function RemotePlayers({
   players,
   localPlayerId,
+  purchasedGear,
   nearbyPeers,
   remotePresenceRef,
 }: RemotePlayersProps) {
   const remotes = players.filter((p) => p.id !== localPlayerId);
   if (remotes.length === 0) return null;
+
+  const findHeldGear = (playerId: string): ShopItemId | null => {
+    for (const entry of Object.values(purchasedGear)) {
+      if (entry && entry.location === "held" && entry.heldByPlayerId === playerId) {
+        return entry.itemId;
+      }
+    }
+    return null;
+  };
 
   return (
     <group>
@@ -166,6 +189,7 @@ export function RemotePlayers({
         <RemotePlayerAvatar
           key={player.id}
           player={player}
+          equippedGearId={findHeldGear(player.id)}
           peerVoice={nearbyPeers.find((n) => n.playerId === player.id)}
           remotePresenceRef={remotePresenceRef}
         />

@@ -446,108 +446,6 @@ function HelperWorkerNPC({
   );
 }
 
-function ShopCornerStall({ highlighted }: { highlighted: boolean }) {
-  const emblemRef = useRef<THREE.Group>(null);
-
-  useFrame(({ clock }) => {
-    if (emblemRef.current) {
-      const t = clock.getElapsedTime();
-      emblemRef.current.rotation.y = t * 1.2;
-      emblemRef.current.position.y = 2.95 + Math.sin(t * 2.5) * 0.1;
-    }
-  });
-
-  const stripes = [-0.9, -0.45, 0, 0.45, 0.9];
-
-  return (
-    <group
-      position={[STATION_POSITIONS.shopCorner.x, 0, STATION_POSITIONS.shopCorner.z]}
-    >
-      {/* Counter base */}
-      <mesh position={[0, 0.52, 0]} castShadow receiveShadow>
-        <boxGeometry args={[2.3, 1.04, 1.45]} />
-        <meshStandardMaterial
-          color="#2563eb"
-          emissive={highlighted ? "#3b82f6" : "#000000"}
-          emissiveIntensity={highlighted ? 0.32 : 0}
-          roughness={0.55}
-        />
-      </mesh>
-      {/* Bright orange countertop */}
-      <mesh position={[0, 1.08, 0]} castShadow receiveShadow>
-        <boxGeometry args={[2.46, 0.12, 1.62]} />
-        <meshStandardMaterial color="#fb923c" roughness={0.5} />
-      </mesh>
-      {/* Support pillars */}
-      {[
-        [-1.02, -0.58],
-        [1.02, -0.58],
-        [-1.02, 0.58],
-        [1.02, 0.58],
-      ].map(([px, pz], idx) => (
-        <mesh key={idx} position={[px, 1.82, pz]} castShadow>
-          <boxGeometry args={[0.14, 1.48, 0.14]} />
-          <meshStandardMaterial color="#f8fafc" roughness={0.5} />
-        </mesh>
-      ))}
-      {/* Blue & Orange Striped Shop Awning */}
-      <group position={[0, 2.58, 0.08]} rotation={[0.2, 0, 0]}>
-        {stripes.map((sx, idx) => (
-          <mesh key={sx} position={[sx, 0, 0]} castShadow>
-            <boxGeometry args={[0.45, 0.12, 1.95]} />
-            <meshStandardMaterial
-              color={idx % 2 === 0 ? "#2563eb" : "#f97316"}
-              roughness={0.5}
-            />
-          </mesh>
-        ))}
-      </group>
-      {/* Decorative display items on the shop counter */}
-      {/* Mini Scoop */}
-      <mesh position={[-0.72, 1.24, 0.1]} rotation={[0.2, 0.4, 0.4]} castShadow>
-        <cylinderGeometry args={[0.04, 0.04, 0.42, 8]} />
-        <meshStandardMaterial color="#f59e0b" roughness={0.4} />
-      </mesh>
-      {/* Mini Electric Juicer */}
-      <mesh position={[0, 1.32, 0.05]} castShadow>
-        <cylinderGeometry args={[0.2, 0.24, 0.38, 12]} />
-        <meshStandardMaterial color="#38bdf8" roughness={0.35} />
-      </mesh>
-      {/* Mini Golden Coin Trophy */}
-      <mesh position={[0.72, 1.34, 0.1]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-        <cylinderGeometry args={[0.2, 0.2, 0.07, 16]} />
-        <meshStandardMaterial
-          color="#facc15"
-          emissive="#eab308"
-          emissiveIntensity={0.25}
-          metalness={0.4}
-          roughness={0.3}
-        />
-      </mesh>
-      {/* Rotating floating gold coin emblem over Shop Corner */}
-      <group ref={emblemRef} position={[0, 2.95, 0]}>
-        <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
-          <cylinderGeometry args={[0.36, 0.36, 0.12, 18]} />
-          <meshStandardMaterial
-            color="#fde047"
-            emissive="#f59e0b"
-            emissiveIntensity={0.35}
-            metalness={0.45}
-            roughness={0.25}
-          />
-        </mesh>
-      </group>
-
-      {highlighted && (
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.03, 0]}>
-          <ringGeometry args={[1.45, 1.65, 32]} />
-          <meshBasicMaterial color="#38bdf8" />
-        </mesh>
-      )}
-    </group>
-  );
-}
-
 export function LemonadeKiosk({
   lemonPileCount,
   pickBurstNonce,
@@ -1084,9 +982,6 @@ export function LemonadeKiosk({
         pickBurstCount={pickBurstCount}
         highlighted={highlightedStation === "lemon_pile"}
       />
-
-      {/* === VISIBLE SHOP CORNER STALL IN THE 3D WORLD === */}
-      <ShopCornerStall highlighted={highlightedStation === "shop_corner"} />
 
       {/* === HIRED STAFF WORKER NPCs === */}
       {hasPrepWorker && (

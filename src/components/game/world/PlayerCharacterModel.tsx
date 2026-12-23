@@ -3,7 +3,8 @@
 import { useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
-import type { HeldItemType } from "@/types/game";
+import { GearItemMesh } from "@/components/game/world/GearItemVisuals";
+import type { HeldItemType, ShopItemId } from "@/types/game";
 
 export type PlayerToolKind = "none" | "scoop" | "basket";
 
@@ -87,16 +88,19 @@ export interface CharacterAnimationInput {
   heldType: HeldItemType;
   heldCount: number;
   tool: PlayerToolKind;
+  hasEquippedGear: boolean;
   pickNonce: number;
 }
 
 interface PlayerCharacterModelProps {
   shirtColor: string;
+  equippedGearId?: ShopItemId | null;
   animStateRef: React.MutableRefObject<CharacterAnimationInput>;
 }
 
 export function PlayerCharacterModel({
   shirtColor,
+  equippedGearId = null,
   animStateRef,
 }: PlayerCharacterModelProps) {
   const bodyRef = useRef<THREE.Group>(null);
@@ -115,6 +119,7 @@ export function PlayerCharacterModel({
   const cutLemonRef = useRef<THREE.Group>(null);
   const cupRef = useRef<THREE.Group>(null);
   const scoopToolRef = useRef<THREE.Group>(null);
+  const equippedGearRef = useRef<THREE.Group>(null);
 
   // Pure ref animation timers
   const walkPhaseRef = useRef<number>(0);
@@ -143,7 +148,7 @@ export function PlayerCharacterModel({
     }
 
     const isWalking = anim.speed > 0.22;
-    const isCarrying = anim.heldType !== "none";
+    const isCarrying = anim.heldType !== "none" || anim.hasEquippedGear;
     const isCarryingBasket =
       anim.heldType === "whole_lemon" &&
       (anim.heldCount >= 4 || anim.tool === "basket");
@@ -283,7 +288,11 @@ export function PlayerCharacterModel({
     }
     if (scoopToolRef.current) {
       scoopToolRef.current.visible =
-        anim.heldType === "none" && anim.tool === "scoop";
+        anim.heldType === "none" && !anim.hasEquippedGear && anim.tool === "scoop";
+    }
+    if (equippedGearRef.current) {
+      equippedGearRef.current.visible =
+        anim.heldType === "none" && anim.hasEquippedGear;
     }
   });
 
@@ -372,6 +381,11 @@ export function PlayerCharacterModel({
             <group ref={scoopToolRef} visible={false} rotation={[0.5, 0, 0]} position={[0, -0.04, 0.08]}>
               <mesh geometry={SHARED_GEO.scoopHandle} material={SHARED_MAT.scoopWood} />
               <mesh position={[0, 0.18, 0.03]} rotation={[Math.PI * 0.4, 0, 0]} geometry={SHARED_GEO.scoopBowl} material={SHARED_MAT.scoopMetal} />
+            </group>
+
+            {/* Synced Purchased Gear Item Picked Up from Kiosk Gear Table */}
+            <group ref={equippedGearRef} visible={false} position={[0, -0.02, 0.08]}>
+              {equippedGearId && <GearItemMesh itemId={equippedGearId} scale={0.95} />}
             </group>
           </group>
         </group>

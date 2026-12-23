@@ -3,6 +3,8 @@
 import { Canvas } from "@react-three/fiber";
 import { CartoonEnvironment } from "@/components/game/world/CartoonEnvironment";
 import { LemonadeKiosk } from "@/components/game/world/LemonadeKiosk";
+import { ShopBarnWarehouse } from "@/components/game/world/ShopBarnWarehouse";
+import { GearTable } from "@/components/game/world/GearTable";
 import { TrafficAndCustomers } from "@/components/game/world/TrafficAndCustomers";
 import { DroppedItems } from "@/components/game/world/DroppedItems";
 import { BranchKiosks } from "@/components/game/world/BranchKiosks";
@@ -22,6 +24,7 @@ import type {
   MobileInputState,
   NearbyVoicePeer,
   PrepStationState,
+  PurchasedGearMap,
   RoomPlayer,
   ShopItemId,
 } from "@/types/game";
@@ -34,6 +37,8 @@ interface GameSceneProps {
   maxPitcherMl: number;
   kioskLevel: number;
   ownedUpgrades: ShopItemId[];
+  purchasedGear: PurchasedGearMap;
+  equippedGearId: ShopItemId | null;
   branches: BranchesMap;
   customers: CustomerOrderInfo[];
   droppedItems: DroppedItem[];
@@ -67,6 +72,8 @@ export function GameScene({
   maxPitcherMl,
   kioskLevel,
   ownedUpgrades,
+  purchasedGear,
+  equippedGearId,
   branches,
   customers,
   droppedItems,
@@ -136,6 +143,18 @@ export function GameScene({
           chopAnimNonce={chopAnimNonce}
         />
 
+        {/* Distant Large Wooden Cow-Barn Shop Warehouse with decorative wall racks */}
+        <ShopBarnWarehouse highlighted={aimHit?.station === "shop_corner"} />
+
+        {/* Kiosk Gear Table right beside the kiosk displaying all purchased items for Pick Up & Place */}
+        <GearTable
+          purchasedGear={purchasedGear}
+          highlightedTable={aimHit?.station === "gear_table"}
+          highlightedItemId={
+            aimHit?.station === "gear_table_item" ? (aimHit.gearItemId ?? null) : null
+          }
+        />
+
         {/* Unlocked 3D Branch Kiosks along the street & neighborhood */}
         <BranchKiosks branches={branches} />
 
@@ -161,6 +180,7 @@ export function GameScene({
         <RemotePlayers
           players={roomPlayers}
           localPlayerId={localPlayerId}
+          purchasedGear={purchasedGear}
           nearbyPeers={nearbyVoicePeers}
           remotePresenceRef={remotePresenceRef}
         />
@@ -170,6 +190,8 @@ export function GameScene({
           uiModalOpen={uiModalOpen}
           customers={customers}
           droppedItems={droppedItems}
+          purchasedGear={purchasedGear}
+          equippedGearId={equippedGearId}
           heldItem={heldItem}
           activeTool={activeTool}
           pickAnimNonce={pickAnimNonce}

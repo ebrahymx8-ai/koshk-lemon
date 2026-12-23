@@ -35,6 +35,7 @@ import {
   joinRoom,
   kickPlayerFromRoom,
   leaveRoom,
+  normalizePurchasedGear,
   pruneStalePlayers,
   readLocalSave,
   readTouchScaleSettings,
@@ -77,6 +78,7 @@ import type {
   MobileInputState,
   NearbyVoicePeer,
   PrepStationState,
+  PurchasedGearMap,
   RoomState,
   RoundSummary,
   ShopItemId,
@@ -158,6 +160,7 @@ export function KoshkLemonGame() {
   const [cupsServed, setCupsServed] = useState<number>(0);
   const [lemonPileCount, setLemonPileCount] = useState<number>(INITIAL_LEMON_PILE);
   const [ownedUpgrades, setOwnedUpgrades] = useState<ShopItemId[]>([]);
+  const [purchasedGear, setPurchasedGear] = useState<PurchasedGearMap>({});
   const [kioskLevel, setKioskLevel] = useState<number>(1);
   const [activeBranchId, setActiveBranchId] = useState<BranchId>(
     DEFAULT_ACTIVE_BRANCH_ID
@@ -260,6 +263,9 @@ export function KoshkLemonGame() {
         setCupsServed(saved.cupsServed);
         setLemonPileCount(saved.lemonPileCount);
         setOwnedUpgrades(saved.ownedUpgrades);
+        setPurchasedGear(
+          normalizePurchasedGear(saved.ownedUpgrades, saved.purchasedGear)
+        );
         setKioskLevel(saved.kioskLevel);
         setActiveBranchId(saved.activeBranchId);
         setBranches(saved.branches);
@@ -285,6 +291,7 @@ export function KoshkLemonGame() {
       cupsServed,
       lemonPileCount,
       ownedUpgrades,
+      purchasedGear,
       kioskLevel,
       activeBranchId,
       branches,
@@ -296,6 +303,7 @@ export function KoshkLemonGame() {
     cupsServed,
     lemonPileCount,
     ownedUpgrades,
+    purchasedGear,
     kioskLevel,
     activeBranchId,
     branches,
@@ -381,6 +389,7 @@ export function KoshkLemonGame() {
       setCupsServed(updated.cupsServed);
       setLemonPileCount(updated.lemonPileCount);
       setOwnedUpgrades(updated.ownedUpgrades);
+      setPurchasedGear(updated.purchasedGear);
       setKioskLevel(updated.kioskLevel);
       setActiveBranchId(updated.activeBranchId);
       setBranches(updated.branches);
@@ -512,26 +521,49 @@ export function KoshkLemonGame() {
     };
   }, [room?.code, room?.mode, localPlayerId, forceExitRoom]);
 
+  const equippedGearId: ShopItemId | null = useMemo(() => {
+    if (!localPlayerId) return null;
+    for (const entry of Object.values(purchasedGear)) {
+      if (
+        entry &&
+        entry.location === "held" &&
+        entry.heldByPlayerId === localPlayerId
+      ) {
+        return entry.itemId;
+      }
+    }
+    return null;
+  }, [purchasedGear, localPlayerId]);
+
   const activeTool: PlayerToolKind = useMemo(() => {
     if (
+      equippedGearId === "medium_basket" ||
+      equippedGearId === "transport_cart" ||
       ownedUpgrades.includes("medium_basket") ||
       ownedUpgrades.includes("transport_cart")
     ) {
       return "basket";
     }
-    if (ownedUpgrades.includes("scoop") || ownedUpgrades.includes("double_scoop")) {
+    if (
+      equippedGearId === "scoop" ||
+      equippedGearId === "double_scoop" ||
+      ownedUpgrades.includes("scoop") ||
+      ownedUpgrades.includes("double_scoop")
+    ) {
       return "scoop";
     }
     return "none";
-  }, [ownedUpgrades]);
+  }, [ownedUpgrades, equippedGearId]);
 
   const heldSyncRef = useRef<{
     heldItem: HeldItem;
     tool: PlayerToolKind;
+    equippedGearId: ShopItemId | null;
     pickNonce: number;
   }>({
     heldItem: { type: "none", count: 0 },
     tool: "none",
+    equippedGearId: null,
     pickNonce: 0,
   });
 
@@ -539,9 +571,10 @@ export function KoshkLemonGame() {
     heldSyncRef.current = {
       heldItem,
       tool: activeTool,
+      equippedGearId,
       pickNonce: pickAnimNonce,
     };
-  }, [heldItem, activeTool, pickAnimNonce]);
+  }, [heldItem, activeTool, equippedGearId, pickAnimNonce]);
 
   // Fast throttled presence sender (~75ms when moving, plus immediate sync on heldItem/pick changes)
   useEffect(() => {
@@ -567,7 +600,7 @@ export function KoshkLemonGame() {
       }
       const pose = playerPoseRef.current;
       const syncMeta = heldSyncRef.current;
-      const heldKey = `${syncMeta.heldItem.type}:${syncMeta.heldItem.count}:${syncMeta.tool}`;
+      const heldKey = `${syncMeta.heldItem.type}:${syncMeta.heldItem.count}:${syncMeta.tool}:${syncMeta.equippedGearId ?? ""}`;
       const now = Date.now();
       const posDelta = Number.isNaN(lastSentX)
         ? Infinity
@@ -617,7 +650,8 @@ export function KoshkLemonGame() {
         micMuted,
         syncMeta.heldItem,
         syncMeta.tool,
-        syncMeta.pickNonce
+        syncMeta.pickNonce,
+        syncMeta.equippedGearId
       ).finally(() => {
         inFlight = false;
         if (queuedSend) {
@@ -686,6 +720,7 @@ export function KoshkLemonGame() {
           | "cupsServed"
           | "lemonPileCount"
           | "ownedUpgrades"
+          | "purchasedGear"
           | "kioskLevel"
           | "activeBranchId"
           | "branches"
@@ -951,10 +986,29 @@ export function KoshkLemonGame() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Drop currently held item in front of the player (Q / G or mobile Drop button)
+  // Drop currently held item in front of the player, or return held purchased gear to the Gear Table (Q / G)
   const handleTriggerDrop = useCallback(() => {
     if (shopOpen || roomModalOpen || endModalOpen || roundEnded) return;
-    if (heldItem.type === "none" || heldItem.count <= 0) return;
+    if (heldItem.type === "none" || heldItem.count <= 0) {
+      if (equippedGearId) {
+        const entry = purchasedGear[equippedGearId];
+        if (!entry) return;
+        const item = getShopItem(equippedGearId);
+        const nextGear: PurchasedGearMap = {
+          ...purchasedGear,
+          [equippedGearId]: {
+            ...entry,
+            location: "table",
+            heldByPlayerId: null,
+          },
+        };
+        setPurchasedGear(nextGear);
+        syncIfInRoom({ purchasedGear: nextGear });
+        playGameSound("drop", muted);
+        pushToast(`📦 تم إرجاع ${item.name} إلى طاولة الأغراض`, "info");
+      }
+      return;
+    }
 
     const droppedType = heldItem.type;
     const droppedCount = heldItem.count;
@@ -973,7 +1027,18 @@ export function KoshkLemonGame() {
     setHeldItem({ type: "none", count: 0 });
     playGameSound("drop", muted);
     pushToast(`⬇️ تم ترك ${getDroppedItemLabel(newItem)} على الأرض`, "info");
-  }, [shopOpen, roomModalOpen, endModalOpen, roundEnded, heldItem, muted, pushToast]);
+  }, [
+    shopOpen,
+    roomModalOpen,
+    endModalOpen,
+    roundEnded,
+    heldItem,
+    equippedGearId,
+    purchasedGear,
+    syncIfInRoom,
+    muted,
+    pushToast,
+  ]);
 
   // Compute contextual prompt for the crosshair target
   const interactTarget: InteractTarget | null = useMemo(() => {
@@ -1149,9 +1214,48 @@ export function KoshkLemonGame() {
       case "shop_corner": {
         return {
           station: "shop_corner",
-          label: "فتح متجر الأدوات والتطويرات والفروع 🛒",
+          label: "فتح مستودع المتجر والأدوات 🏚️",
           sublabel: `رصيدك الحالي: ${balance} ريال`,
           canInteract: true,
+        };
+      }
+
+      case "gear_table_item": {
+        const gearId = aimHit.gearItemId;
+        if (!gearId) return null;
+        const entry = purchasedGear[gearId];
+        if (!entry || entry.location !== "table") return null;
+        const item = getShopItem(gearId);
+        const canPick = heldItem.type === "none" && !equippedGearId;
+        return {
+          station: "gear_table_item",
+          gearItemId: gearId,
+          label: `حمل ${item.name} ${item.icon}`,
+          sublabel: canPick
+            ? "غرض مشترى على طاولة الأغراض — اضغط E للحمل"
+            : "أفرغ يدك أولاً قبل حمل غرض آخر من الطاولة",
+          canInteract: canPick,
+        };
+      }
+
+      case "gear_table": {
+        if (equippedGearId) {
+          const item = getShopItem(equippedGearId);
+          return {
+            station: "gear_table",
+            label: `وضع ${item.name} على طاولة الأغراض 📦`,
+            sublabel: "اضغط E لإرجاع الغرض إلى الطاولة",
+            canInteract: true,
+          };
+        }
+        return {
+          station: "gear_table",
+          label: "طاولة الأغراض المشتراة",
+          sublabel:
+            Object.keys(purchasedGear).length > 0
+              ? "وجّه نحو أي غرض على الطاولة لحمله"
+              : "الأغراض التي تشتريها من مستودع المتجر تظهر هنا",
+          canInteract: false,
         };
       }
     }
@@ -1159,6 +1263,8 @@ export function KoshkLemonGame() {
     aimHit,
     roundEnded,
     droppedItems,
+    purchasedGear,
+    equippedGearId,
     lemonPileCount,
     heldItem,
     carryLimit,
@@ -1325,6 +1431,49 @@ export function KoshkLemonGame() {
         setShopOpen(true);
         break;
       }
+
+      case "gear_table_item": {
+        const gearId = interactTarget.gearItemId;
+        if (!gearId) return;
+        const entry = purchasedGear[gearId];
+        if (!entry || entry.location !== "table") return;
+        const myId = getPlayerId();
+        const item = getShopItem(gearId);
+        const nextGear: PurchasedGearMap = {
+          ...purchasedGear,
+          [gearId]: {
+            ...entry,
+            location: "held",
+            heldByPlayerId: myId,
+          },
+        };
+        setPurchasedGear(nextGear);
+        setPickAnimNonce((n) => n + 1);
+        syncIfInRoom({ purchasedGear: nextGear });
+        playGameSound("pick", muted);
+        pushToast(`${item.icon} حملت ${item.name} في يدك!`, "gold");
+        break;
+      }
+
+      case "gear_table": {
+        if (!equippedGearId) return;
+        const entry = purchasedGear[equippedGearId];
+        if (!entry) return;
+        const item = getShopItem(equippedGearId);
+        const nextGear: PurchasedGearMap = {
+          ...purchasedGear,
+          [equippedGearId]: {
+            ...entry,
+            location: "table",
+            heldByPlayerId: null,
+          },
+        };
+        setPurchasedGear(nextGear);
+        syncIfInRoom({ purchasedGear: nextGear });
+        playGameSound("drop", muted);
+        pushToast(`📦 وضعت ${item.name} على طاولة الأغراض`, "info");
+        break;
+      }
     }
   }, [
     shopOpen,
@@ -1335,6 +1484,9 @@ export function KoshkLemonGame() {
     muted,
     pushToast,
     droppedItems,
+    purchasedGear,
+    equippedGearId,
+    getPlayerId,
     lemonPileCount,
     heldItem,
     carryLimit,
@@ -1361,17 +1513,20 @@ export function KoshkLemonGame() {
 
       const nextBalance = balance - item.price;
       const nextUpgrades: ShopItemId[] = [...ownedUpgrades, itemId];
+      const nextGear = normalizePurchasedGear(nextUpgrades, purchasedGear);
       setBalance(nextBalance);
       setOwnedUpgrades(nextUpgrades);
+      setPurchasedGear(nextGear);
       syncIfInRoom({
         sharedBalance: nextBalance,
         ownedUpgrades: nextUpgrades,
+        purchasedGear: nextGear,
       });
 
       playGameSound("buy", muted);
-      pushToast(`🎉 تم شراء ${item.name}!`, "gold");
+      pushToast(`🎉 تم شراء ${item.name} — ظهر على طاولة الأغراض!`, "gold");
     },
-    [balance, ownedUpgrades, muted, pushToast, syncIfInRoom]
+    [balance, ownedUpgrades, purchasedGear, muted, pushToast, syncIfInRoom]
   );
 
   // Kiosk Level Upgrade (1 -> 5)
@@ -1516,6 +1671,7 @@ export function KoshkLemonGame() {
     setCupsServed(0);
     setLemonPileCount(INITIAL_LEMON_PILE);
     setOwnedUpgrades([]);
+    setPurchasedGear({});
     setKioskLevel(1);
     setActiveBranchId(DEFAULT_ACTIVE_BRANCH_ID);
     setBranches(freshBranches);
@@ -1538,6 +1694,7 @@ export function KoshkLemonGame() {
       cupsServed: 0,
       lemonPileCount: INITIAL_LEMON_PILE,
       ownedUpgrades: [],
+      purchasedGear: {},
       kioskLevel: 1,
       activeBranchId: DEFAULT_ACTIVE_BRANCH_ID,
       branches: freshBranches,
@@ -1554,6 +1711,7 @@ export function KoshkLemonGame() {
       cupsServed,
       lemonPileCount,
       ownedUpgrades,
+      purchasedGear,
       kioskLevel,
       activeBranchId,
       branches,
@@ -1569,6 +1727,7 @@ export function KoshkLemonGame() {
     cupsServed,
     lemonPileCount,
     ownedUpgrades,
+    purchasedGear,
     kioskLevel,
     activeBranchId,
     branches,
@@ -1588,6 +1747,7 @@ export function KoshkLemonGame() {
       setCupsServed(res.room.cupsServed);
       setLemonPileCount(res.room.lemonPileCount);
       setOwnedUpgrades(res.room.ownedUpgrades);
+      setPurchasedGear(res.room.purchasedGear);
       setKioskLevel(res.room.kioskLevel);
       setActiveBranchId(res.room.activeBranchId);
       setBranches(res.room.branches);
@@ -1686,6 +1846,8 @@ export function KoshkLemonGame() {
         maxPitcherMl={maxPitcherMl}
         kioskLevel={kioskLevel}
         ownedUpgrades={ownedUpgrades}
+        purchasedGear={purchasedGear}
+        equippedGearId={equippedGearId}
         branches={branches}
         customers={customers}
         droppedItems={droppedItems}
@@ -1721,6 +1883,7 @@ export function KoshkLemonGame() {
         cupSellPrice={cupSellPrice}
         openBranchesCount={openBranchesCount}
         heldItem={heldItem}
+        equippedGearId={equippedGearId}
         carryLimit={carryLimit}
         interactTarget={interactTarget}
         uiModalOpen={uiModalOpen}
