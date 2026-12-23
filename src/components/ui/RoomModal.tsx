@@ -402,7 +402,7 @@ export function RoomModal({
                   onClick={handleLeave}
                   className="cursor-pointer rounded-xl bg-red-100 px-4 py-2 text-sm font-black text-red-700 hover:bg-red-200 disabled:opacity-50"
                 >
-                  {isHost ? "مغادرة وإغلاق الغرفة" : "مغادرة الغرفة"}
+                  مغادرة الغرفة
                 </button>
                 <button
                   type="button"

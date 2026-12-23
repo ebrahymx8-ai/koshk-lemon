@@ -48,7 +48,6 @@ const PLAYER_COLORS = ["#ef4444", "#3b82f6", "#10b981"];
 export const HEARTBEAT_INTERVAL_MS = 12_000;
 export const PLAYER_STALE_TIMEOUT_MS = 35_000;
 export const OFFLINE_GRACE_MS = 8_000;
-export const HOST_LEFT_CLOSED_REASON = "تم إغلاق الغرفة لأن المضيف غادر";
 
 export interface PlayerPresencePayload {
   playerId: string;
@@ -488,6 +487,21 @@ export async function createRoom(
   return { ok: true, room: initialRoom };
 }
 
+export function pickNextHostId(
+  players: RoomPlayer[],
+  currentHostId: string
+): string {
+  if (players.length === 0) return "";
+  if (currentHostId && players.some((p) => p.id === currentHostId)) {
+    return currentHostId;
+  }
+  const sorted = [...players].sort((a, b) => {
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    return (a.joinedAt || 0) - (b.joinedAt || 0);
+  });
+  return sorted[0]?.id ?? "";
+}
+
 export async function joinRoom(
   codeInput: string,
   playerId: string,
@@ -509,26 +523,12 @@ export async function joinRoom(
           throw new Error("NOT_FOUND");
         }
         const data = normalizeRoom(snap.data() as Partial<RoomState>);
-        if (data.closed) {
-          throw new Error("ROOM_CLOSED");
-        }
         if (data.kickedPlayerIds?.includes(playerId)) {
           throw new Error("PLAYER_KICKED");
         }
 
-        // Prune stale players during join; close room if host has already timed out
+        // Prune stale players during join and keep the room alive, transferring host if needed
         const activePlayers = data.players.filter((p) => !isPlayerStale(p, now));
-        const hostStillPresent = activePlayers.some((p) => p.id === data.hostId);
-        if (!hostStillPresent) {
-          tx.set(ref, {
-            ...data,
-            closed: true,
-            closedReason: HOST_LEFT_CLOSED_REASON,
-            players: [],
-            updatedAt: now,
-          });
-          throw new Error("ROOM_CLOSED");
-        }
 
         const existingIdx = activePlayers.findIndex((p) => p.id === playerId);
         if (existingIdx === -1) {
@@ -552,9 +552,12 @@ export async function joinRoom(
             kicked: false,
           };
         }
+        const nextHostId = pickNextHostId(activePlayers, data.hostId);
         const nextRoom: RoomState = {
           ...data,
           mode: "firebase",
+          closed: false,
+          hostId: nextHostId,
           players: activePlayers,
           updatedAt: now,
         };
@@ -565,9 +568,6 @@ export async function joinRoom(
     } catch (err) {
       if (err instanceof Error && err.message === "NOT_FOUND") {
         return { ok: false, error: "لم يتم العثور على غرفة بهذا الرمز." };
-      }
-      if (err instanceof Error && err.message === "ROOM_CLOSED") {
-        return { ok: false, error: "تم إغلاق هذه الغرفة لأن المضيف غادر." };
       }
       if (err instanceof Error && err.message === "PLAYER_KICKED") {
         return { ok: false, error: "تم طردك من هذه الغرفة بواسطة المضيف." };
@@ -617,24 +617,11 @@ export async function joinRoom(
     return { ok: true, room: demoRoom };
   }
 
-  if (existing.closed) {
-    return { ok: false, error: "تم إغلاق هذه الغرفة لأن المضيف غادر." };
-  }
   if (existing.kickedPlayerIds?.includes(playerId)) {
     return { ok: false, error: "تم طردك من هذه الغرفة بواسطة المضيف." };
   }
 
   const activePlayers = existing.players.filter((p) => !isPlayerStale(p, now));
-  if (!activePlayers.some((p) => p.id === existing.hostId)) {
-    writeLocalRoom({
-      ...existing,
-      closed: true,
-      closedReason: HOST_LEFT_CLOSED_REASON,
-      players: [],
-      updatedAt: now,
-    });
-    return { ok: false, error: "تم إغلاق هذه الغرفة لأن المضيف غادر." };
-  }
 
   const existingIdx = activePlayers.findIndex((p) => p.id === playerId);
   if (existingIdx === -1) {
@@ -661,6 +648,8 @@ export async function joinRoom(
 
   const nextRoom: RoomState = {
     ...existing,
+    closed: false,
+    hostId: pickNextHostId(activePlayers, existing.hostId),
     players: activePlayers,
     updatedAt: now,
   };
@@ -683,25 +672,16 @@ export async function leaveRoom(
           const snap = await tx.get(ref);
           if (!snap.exists()) return;
           const data = normalizeRoom(snap.data() as Partial<RoomState>);
-          if (data.closed) return;
-
-          if (data.hostId === playerId) {
-            tx.set(ref, {
-              ...data,
-              closed: true,
-              closedReason: HOST_LEFT_CLOSED_REASON,
-              players: [],
-              updatedAt: now,
-            });
-          } else {
-            const remaining = data.players.filter((p) => p.id !== playerId);
-            tx.set(ref, {
-              ...data,
-              players: remaining,
-              purchasedGear: releaseGearHeldBy(data.purchasedGear, playerId),
-              updatedAt: now,
-            });
-          }
+          const remaining = data.players.filter((p) => p.id !== playerId);
+          const nextHostId = pickNextHostId(remaining, data.hostId);
+          tx.set(ref, {
+            ...data,
+            closed: false,
+            hostId: nextHostId,
+            players: remaining,
+            purchasedGear: releaseGearHeldBy(data.purchasedGear, playerId),
+            updatedAt: now,
+          });
         });
         const presenceRef = doc(db, "rooms", code, "presence", playerId);
         await setDoc(
@@ -717,24 +697,16 @@ export async function leaveRoom(
   }
 
   const localRoom = readLocalRoom(code);
-  if (!localRoom || localRoom.closed) return;
-  if (localRoom.hostId === playerId) {
-    writeLocalRoom({
-      ...localRoom,
-      closed: true,
-      closedReason: HOST_LEFT_CLOSED_REASON,
-      players: [],
-      updatedAt: now,
-    });
-  } else {
-    const remaining = localRoom.players.filter((p) => p.id !== playerId);
-    writeLocalRoom({
-      ...localRoom,
-      players: remaining,
-      purchasedGear: releaseGearHeldBy(localRoom.purchasedGear, playerId),
-      updatedAt: now,
-    });
-  }
+  if (!localRoom) return;
+  const remaining = localRoom.players.filter((p) => p.id !== playerId);
+  writeLocalRoom({
+    ...localRoom,
+    closed: false,
+    hostId: pickNextHostId(remaining, localRoom.hostId),
+    players: remaining,
+    purchasedGear: releaseGearHeldBy(localRoom.purchasedGear, playerId),
+    updatedAt: now,
+  });
 }
 
 export async function kickPlayerFromRoom(
@@ -881,25 +853,18 @@ export async function pruneStalePlayers(
           const snap = await tx.get(roomRef);
           if (!snap.exists()) return;
           const data = normalizeRoom(snap.data() as Partial<RoomState>);
-          if (data.closed) return;
-
-          const host = data.players.find((p) => p.id === data.hostId);
-          if (!host || isPlayerStale(host, now)) {
-            tx.set(roomRef, {
-              ...data,
-              closed: true,
-              closedReason: HOST_LEFT_CLOSED_REASON,
-              players: [],
-              updatedAt: now,
-            });
-            return;
-          }
 
           const activePlayers = data.players.filter((p) => !isPlayerStale(p, now));
-          if (activePlayers.length !== data.players.length) {
+          const nextHostId = pickNextHostId(activePlayers, data.hostId);
+          if (
+            activePlayers.length !== data.players.length ||
+            nextHostId !== data.hostId
+          ) {
             const activeIds = new Set(activePlayers.map((p) => p.id));
             tx.set(roomRef, {
               ...data,
+              closed: false,
+              hostId: nextHostId,
               players: activePlayers,
               purchasedGear: normalizePurchasedGear(
                 data.ownedUpgrades,
@@ -918,23 +883,24 @@ export async function pruneStalePlayers(
   }
 
   const localRoom = readLocalRoom(code);
-  if (!localRoom || localRoom.closed) return;
-  const host = localRoom.players.find((p) => p.id === localRoom.hostId);
-  if (!host || isPlayerStale(host, now)) {
-    writeLocalRoom({
-      ...localRoom,
-      closed: true,
-      closedReason: HOST_LEFT_CLOSED_REASON,
-      players: [],
-      updatedAt: now,
-    });
-    return;
-  }
+  if (!localRoom) return;
   const activePlayers = localRoom.players.filter((p) => !isPlayerStale(p, now));
-  if (activePlayers.length !== localRoom.players.length) {
+  const nextHostId = pickNextHostId(activePlayers, localRoom.hostId);
+  if (
+    activePlayers.length !== localRoom.players.length ||
+    nextHostId !== localRoom.hostId
+  ) {
+    const activeIds = new Set(activePlayers.map((p) => p.id));
     writeLocalRoom({
       ...localRoom,
+      closed: false,
+      hostId: nextHostId,
       players: activePlayers,
+      purchasedGear: normalizePurchasedGear(
+        localRoom.ownedUpgrades,
+        localRoom.purchasedGear,
+        activeIds
+      ),
       updatedAt: now,
     });
   }
@@ -942,14 +908,13 @@ export async function pruneStalePlayers(
 
 /**
  * Best-effort immediate exit signal on pagehide / beforeunload.
- * Uses both SDK leaveRoom and keepalive Firestore REST PATCH so closing the tab
- * flushes host-close or guest-offline even during browser unload.
+ * Removes ONLY the departing player (and transfers hostId if they were host),
+ * never closing the room for remaining players.
  */
 export function signalImmediateExit(
   code: string,
   mode: "firebase" | "local",
-  playerId: string,
-  isHost: boolean
+  playerId: string
 ): void {
   void leaveRoom(code, playerId, mode);
 
@@ -959,50 +924,27 @@ export function signalImmediateExit(
     if (projectId && apiKey) {
       const nowStr = String(Date.now());
       try {
-        if (isHost) {
-          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-            projectId
-          )}/databases/(default)/documents/rooms/${encodeURIComponent(
-            code
-          )}?updateMask.fieldPaths=closed&updateMask.fieldPaths=closedReason&updateMask.fieldPaths=players&updateMask.fieldPaths=updatedAt&key=${encodeURIComponent(
-            apiKey
-          )}`;
-          void fetch(url, {
-            method: "PATCH",
-            keepalive: true,
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              fields: {
-                closed: { booleanValue: true },
-                closedReason: { stringValue: HOST_LEFT_CLOSED_REASON },
-                players: { arrayValue: { values: [] } },
-                updatedAt: { integerValue: nowStr },
-              },
-            }),
-          });
-        } else {
-          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-            projectId
-          )}/databases/(default)/documents/rooms/${encodeURIComponent(
-            code
-          )}/presence/${encodeURIComponent(
-            playerId
-          )}?updateMask.fieldPaths=online&updateMask.fieldPaths=lastSeen&updateMask.fieldPaths=updatedAt&key=${encodeURIComponent(
-            apiKey
-          )}`;
-          void fetch(url, {
-            method: "PATCH",
-            keepalive: true,
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              fields: {
-                online: { booleanValue: false },
-                lastSeen: { integerValue: nowStr },
-                updatedAt: { integerValue: nowStr },
-              },
-            }),
-          });
-        }
+        const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          projectId
+        )}/databases/(default)/documents/rooms/${encodeURIComponent(
+          code
+        )}/presence/${encodeURIComponent(
+          playerId
+        )}?updateMask.fieldPaths=online&updateMask.fieldPaths=lastSeen&updateMask.fieldPaths=updatedAt&key=${encodeURIComponent(
+          apiKey
+        )}`;
+        void fetch(url, {
+          method: "PATCH",
+          keepalive: true,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            fields: {
+              online: { booleanValue: false },
+              lastSeen: { integerValue: nowStr },
+              updatedAt: { integerValue: nowStr },
+            },
+          }),
+        });
       } catch {
         // Ignore fetch errors during page unload
       }
@@ -1200,17 +1142,6 @@ export function subscribeToRoom(
               ...normalizeRoom(snap.data() as Partial<RoomState>),
               mode: "firebase",
             });
-          } else {
-            // Room document deleted -> treat as closed by host
-            onUpdate(
-              normalizeRoom({
-                code,
-                mode: "firebase",
-                closed: true,
-                closedReason: HOST_LEFT_CLOSED_REASON,
-                players: [],
-              })
-            );
           }
         },
         () => {

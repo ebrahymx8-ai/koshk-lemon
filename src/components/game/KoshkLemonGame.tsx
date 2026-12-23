@@ -34,7 +34,6 @@ import {
 } from "@/lib/shopCatalog";
 import {
   HEARTBEAT_INTERVAL_MS,
-  HOST_LEFT_CLOSED_REASON,
   applyRoomEconomyTransaction,
   clampIconScale,
   clearLocalSave,
@@ -454,20 +453,10 @@ export function KoshkLemonGame() {
     [muted, pushToast]
   );
 
-  // Subscribe to room updates when inside a room (handles host-closed room & kick eviction immediately)
+  // Subscribe to room updates when inside a room (keeps room alive on host transfer; only evicts kicked player)
   useEffect(() => {
     if (!room?.code) return;
     const unsubscribe = subscribeToRoom(room.code, room.mode, (updated) => {
-      if (updated.closed) {
-        if (!voluntaryLeaveRef.current) {
-          forceExitRoom({
-            tone: "closed",
-            message: updated.closedReason || HOST_LEFT_CLOSED_REASON,
-          });
-        }
-        return;
-      }
-
       if (
         localPlayerId &&
         (updated.kickedPlayerIds?.includes(localPlayerId) ||
@@ -480,6 +469,15 @@ export function KoshkLemonGame() {
           });
         }
         return;
+      }
+
+      const prevHostId = roomRef.current?.hostId;
+      if (
+        prevHostId &&
+        prevHostId !== localPlayerId &&
+        updated.hostId === localPlayerId
+      ) {
+        pushToast("👑 أصبحت الآن مضيف الغرفة!", "gold");
       }
 
       setRoom(updated);
@@ -496,20 +494,19 @@ export function KoshkLemonGame() {
       setBranches(updated.branches);
     });
     return unsubscribe;
-  }, [room?.code, room?.mode, localPlayerId, forceExitRoom]);
+  }, [room?.code, room?.mode, localPlayerId, forceExitRoom, pushToast]);
 
-  // Room heartbeat (every 12s), stale player/host pruning (35s), and immediate exit signals on unload/visibility
+  // Room heartbeat (every 12s), stale player pruning & host transfer (35s), and immediate exit signals on unload/visibility
   useEffect(() => {
-    if (!room?.code || room.closed || !localPlayerId) return;
+    if (!room?.code || !localPlayerId) return;
     const code = room.code;
     const mode = room.mode;
-    const isHost = room.hostId === localPlayerId;
     let exitSent = false;
 
     void sendPlayerHeartbeat(code, mode, localPlayerId, true);
 
     const heartbeatTimer = window.setInterval(() => {
-      if (roomRef.current?.closed) return;
+      if (!roomRef.current) return;
       const isVisible =
         typeof document === "undefined" || document.visibilityState !== "hidden";
       void sendPlayerHeartbeat(code, mode, localPlayerId, isVisible);
@@ -517,13 +514,13 @@ export function KoshkLemonGame() {
     }, HEARTBEAT_INTERVAL_MS);
 
     const handlePageExit = () => {
-      if (exitSent || !roomRef.current || roomRef.current.closed) return;
+      if (exitSent || !roomRef.current) return;
       exitSent = true;
-      signalImmediateExit(code, mode, localPlayerId, isHost);
+      signalImmediateExit(code, mode, localPlayerId);
     };
 
     const handleVisibilityChange = () => {
-      if (!roomRef.current || roomRef.current.closed) return;
+      if (!roomRef.current) return;
       if (document.visibilityState === "hidden") {
         void sendPlayerHeartbeat(code, mode, localPlayerId, false);
       } else {
@@ -542,7 +539,7 @@ export function KoshkLemonGame() {
       window.removeEventListener("beforeunload", handlePageExit);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [room?.code, room?.mode, room?.hostId, room?.closed, localPlayerId]);
+  }, [room?.code, room?.mode, localPlayerId]);
 
   // Proximity Voice Chat lifecycle tied to active room
   useEffect(() => {
@@ -2294,14 +2291,10 @@ export function KoshkLemonGame() {
 
   const handleLeaveRoom = useCallback(async () => {
     if (!room) return;
-    const wasHost = room.hostId === getPlayerId();
     voluntaryLeaveRef.current = true;
     await leaveRoom(room.code, getPlayerId(), room.mode);
     setRoom(null);
-    pushToast(
-      wasHost ? "تم إغلاق الغرفة ومغادرتها" : "غادرت الغرفة الجماعية",
-      "info"
-    );
+    pushToast("غادرت الغرفة الجماعية", "info");
   }, [room, getPlayerId, pushToast]);
 
   const handleKickPlayer = useCallback(
